@@ -131,6 +131,22 @@ describe('embeds', () => {
     expect(e.timestamp).toBe('2026-09-25T00:00:00.000Z');
   });
 
+  it('journal : liens markdown internes rendus absolus, externes intacts', () => {
+    const e = newsEmbed(
+      entry({
+        content: [
+          'Code on our [Promo Codes](/coupons) page.',
+          '[Survey](https://forms.gle/x) · (not a link)',
+        ],
+      }),
+      'https://outerpedia.com',
+      'https://img.outerpedia.com',
+    );
+    expect(e.description).toBe(
+      'Code on our [Promo Codes](https://outerpedia.com/coupons) page.\n\n[Survey](https://forms.gle/x) · (not a link)',
+    );
+  });
+
   it('journal : pas de vignette sans image', () => {
     expect(newsEmbed(entry(), 'a', 'b').thumbnail).toBeUndefined();
   });

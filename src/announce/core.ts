@@ -153,6 +153,13 @@ const NEWS_STYLE: Record<
   fix: { label: 'Fix', icon: '🐞', color: 0xf43f5e },
 };
 
+/** Les liens markdown internes des puces (`[libellé](/chemin)`, sans préfixe
+ *  de langue, comme `href`) rendus absolus : un embed Discord n'affiche en lien
+ *  qu'une adresse complète, et laisse le reste en texte brut. */
+export function absoluteLinks(text: string, siteBaseUrl: string): string {
+  return text.replace(/\]\((\/[^\s)]*)\)/g, (_, path: string) => `](${siteBaseUrl}${path})`);
+}
+
 export function newsEmbed(
   e: WikiChangelogEntry,
   siteBaseUrl: string,
@@ -164,7 +171,7 @@ export function newsEmbed(
     title: clip(e.title, 256),
     url: `${siteBaseUrl}${e.href}`,
     color: style.color,
-    description: clip(e.content.join('\n\n'), 4096),
+    description: clip(absoluteLinks(e.content.join('\n\n'), siteBaseUrl), 4096),
     ...(e.thumb ? { thumbnail: { url: `${imgBaseUrl}${e.thumb}` } } : {}),
     footer: { text: 'Outerpedia' },
     timestamp: `${e.date}T00:00:00.000Z`,
