@@ -6,11 +6,14 @@
 import { EmbedBuilder, MessageFlags, SlashCommandBuilder } from 'discord.js';
 import { config } from '../config.js';
 import { wiki, type WikiItem } from '../wiki/client.js';
+import { fitLines } from '../lib/text.js';
 import { joinUrl } from '../wiki/links.js';
 import { safeAutocomplete } from './helpers.js';
 import type { Command } from './types.js';
 
 const EMBED_COLOR = 0xe53e3e;
+/** Limite Discord d'une valeur de champ d'embed (au-delà, l'envoi lève). */
+const FIELD_VALUE_MAX = 1024;
 
 const TYPE_CHOICES = [
   { name: 'Weapon', value: 'weapon' },
@@ -32,7 +35,7 @@ export function itemEmbed(item: WikiItem, siteBaseUrl: string, imgBaseUrl: strin
   if (item.effectName || item.effectTiers?.length) {
     embed.addFields({
       name: item.effectName ?? 'Effect',
-      value: (item.effectTiers ?? []).join('\n') || '​',
+      value: fitLines(null, item.effectTiers ?? [], FIELD_VALUE_MAX) || '​',
     });
   }
   if (item.source) embed.setFooter({ text: `Source: ${item.source}` });

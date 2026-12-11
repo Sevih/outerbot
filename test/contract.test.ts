@@ -43,6 +43,15 @@ import type {
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const FIXTURES = join(ROOT, 'test/fixtures/bot-api');
 const ROUTES = ['characters', 'guides', 'items', 'coupons', 'changelog'] as const;
+const TYPES = [
+  'weapon',
+  'amulet',
+  'set',
+  'talisman',
+  'ee',
+  'reactor',
+  'module',
+] as const satisfies readonly WikiItem['type'][];
 
 const read = (dir: string, route: string): unknown =>
   JSON.parse(readFileSync(join(dir, `${route}.json`), 'utf8'));
@@ -93,7 +102,7 @@ const SHAPES: Record<(typeof ROUTES)[number], Shape> = {
     href: [str, false],
   } satisfies Record<keyof WikiGuide, [Check, boolean]>,
   items: {
-    type: [oneOf('weapon', 'amulet', 'set', 'talisman', 'ee', 'reactor', 'module'), true],
+    type: [oneOf(...TYPES), true],
     slug: [str, true],
     name: [str, true],
     icon: [str, true],
@@ -216,6 +225,24 @@ describe('extraits du contrat : les consommateurs les rendent', () => {
       const embed = itemEmbed(i, SITE, IMG).toJSON();
       expect(embed.title).toBe(i.name);
       expect(flat(embed)).not.toContain('undefined');
+    }
+  });
+
+  it('/item : effet trop long (pool entier du Réacteur) coupé sous 1024, lignes entières, tous types', () => {
+    // 190 lignes : 10 éléments × paliers, plus les stats (R-055). Sans la coupe,
+    // discord.js lève à la construction de l'embed et /item échoue.
+    const tiers = Array.from({ length: 190 }, (_, n) => `Fire DMG Boost Lv.${n + 1} +${n}.5%`);
+    expect(tiers.join('\n').length).toBeGreaterThan(1024);
+    for (const type of TYPES) {
+      const item: WikiItem = { ...items[0]!, type, effectName: 'Lines', effectTiers: tiers };
+      const field = itemEmbed(item, SITE, IMG)
+        .toJSON()
+        .fields?.find((f) => f.name === 'Lines');
+      expect(field!.value.length).toBeLessThanOrEqual(1024);
+      const kept = field!.value.split('\n');
+      const tail = kept.pop()!;
+      expect(kept).toEqual(tiers.slice(0, kept.length));
+      expect(tail).toBe(`… and ${190 - kept.length} more`);
     }
   });
 

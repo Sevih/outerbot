@@ -42,4 +42,17 @@ describe('fitLines', () => {
     expect(out.length).toBeLessThanOrEqual(26);
     expect(out).toBe('H\naaaaaaaa\n… and 2 more');
   });
+
+  it('sans en-tête (champ d’embed) : commence à la 1re ligne, même règle de fin', () => {
+    const lines = ['aaaaaaaa', 'bbbbbbbb', 'cccccccc'];
+    expect(fitLines(null, lines, 26)).toBe(lines.join('\n'));
+    const out = fitLines(null, lines, 24);
+    expect(out.length).toBeLessThanOrEqual(24);
+    expect(out).toBe('aaaaaaaa\n… and 2 more');
+    expect(fitLines(null, [], 24)).toBe('');
+  });
+
+  it('une seule ligne trop longue : jamais coupée, remplacée par « … and 1 more »', () => {
+    expect(fitLines(null, ['x'.repeat(50)], 20)).toBe('… and 1 more');
+  });
 });
