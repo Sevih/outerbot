@@ -1,16 +1,14 @@
 /**
  * Enregistre les slash commands auprès de Discord (scope guild — mise à jour
- * instantanée). À lancer après tout changement de définition de commande :
- * `pnpm deploy-commands`.
+ * instantanée) : `pnpm deploy-commands`. Une fois le bot déployé, `/admin
+ * commands` fait la même chose depuis Discord ; ce script reste nécessaire
+ * pour le tout premier enregistrement de cette sous-commande.
  */
-import { REST, Routes } from 'discord.js';
+import { REST } from 'discord.js';
 import { config } from './config.js';
 import { commands } from './commands/index.js';
+import { registerCommands } from './commands/register.js';
 
 const rest = new REST().setToken(config.discord.token);
-
-const body = commands.map((c) => c.data.toJSON());
-await rest.put(Routes.applicationGuildCommands(config.discord.clientId, config.discord.guildId), {
-  body,
-});
-console.log(`✅ ${body.length} commande(s) enregistrée(s) : ${body.map((c) => c.name).join(', ')}`);
+const names = await registerCommands(rest, config.discord, commands);
+console.log(`✅ ${names.length} commande(s) enregistrée(s) : ${names.join(', ')}`);

@@ -6,7 +6,10 @@
  *   resync  — reconstruit tout l'index reviews depuis Discord (migration,
  *             réparation) ;
  *   link    — pose/màj le thread de build curé d'un perso (ex-threads.json) ;
- *   unlink  — le retire.
+ *   unlink  — le retire ;
+ *   commands — réenregistre les slash commands auprès de Discord (même code
+ *             que `pnpm deploy-commands`), à lancer après un déploiement qui
+ *             ajoute ou change une commande.
  * link/unlink : l'autocomplétion montre le NOM du perso et rend son id.
  * Réservé à l'admin par l'ADMIN_USER_ID, vérifié À L'EXÉCUTION (les autres
  * reçoivent « Admin only » en éphémère). PAS de defaultMemberPermissions=0 :
@@ -19,6 +22,7 @@ import { syncForumPosts } from '../reviews/forum-sync.js';
 import { resyncFromDiscord } from '../reviews/resync.js';
 import { wiki } from '../wiki/client.js';
 import { safeAutocompleteChoices } from './helpers.js';
+import { registerCommands } from './register.js';
 import type { Command } from './types.js';
 
 /** Extrait l'id de thread d'un lien Discord (ou accepte l'id nu). */
@@ -64,6 +68,9 @@ export const adminCommand: Command = {
             .setRequired(true)
             .setAutocomplete(true),
         ),
+    )
+    .addSubcommand((s) =>
+      s.setName('commands').setDescription('Re-register the slash commands with Discord'),
     ),
 
   async autocomplete(interaction) {
@@ -106,6 +113,17 @@ export const adminCommand: Command = {
           (report.unresolved.length
             ? `\n⚠ Threads non reliés (à /admin link ou renommer) : ${report.unresolved.join(', ')}`
             : ''),
+      );
+      return;
+    }
+
+    if (sub === 'commands') {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      // Import à l'exécution : index.ts importe ce fichier (cycle au chargement sinon).
+      const { commands } = await import('./index.js');
+      const names = await registerCommands(interaction.client.rest, config.discord, commands);
+      await interaction.editReply(
+        `✅ ${names.length} commande(s) enregistrée(s) : ${names.map((n) => `/${n}`).join(', ')}`,
       );
       return;
     }

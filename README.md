@@ -78,6 +78,12 @@ pnpm test                 # cœur pur + store (base mémoire)
 - Les threads hérités de l'ancien bot sont reliés par NOM lors du resync ; les
   irrésolubles sont listés dans le rapport — les relier via `/admin link` ou
   renommer le post.
+- `/admin commands` : réenregistre les slash commands auprès de Discord (même
+  code que `pnpm deploy-commands`), réponse avec le nombre et les noms. Une
+  commande ajoutée ou changée par une nouvelle version n'apparaît dans Discord
+  qu'après ce `/admin commands`, lancé une fois le bot déployé. Le tout premier
+  enregistrement de `/admin commands` lui-même passe encore par le script, sur
+  le serveur : `docker exec stack-outerbot-1 node dist/deploy-commands.js`.
 
 ## Licence
 
