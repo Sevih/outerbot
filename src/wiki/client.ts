@@ -41,7 +41,8 @@ export interface WikiGuide {
 
 /** Un équipement pour /item — champs des embeds V2, rien de plus. */
 export interface WikiItem {
-  type: 'weapon' | 'amulet' | 'set' | 'talisman' | 'ee';
+  /** `reactor` et `module` : pièces Chaos (Réacteur, Module de classe). */
+  type: 'weapon' | 'amulet' | 'set' | 'talisman' | 'ee' | 'reactor' | 'module';
   slug: string;
   name: string;
   icon: string;

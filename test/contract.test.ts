@@ -93,7 +93,7 @@ const SHAPES: Record<(typeof ROUTES)[number], Shape> = {
     href: [str, false],
   } satisfies Record<keyof WikiGuide, [Check, boolean]>,
   items: {
-    type: [oneOf('weapon', 'amulet', 'set', 'talisman', 'ee'), true],
+    type: [oneOf('weapon', 'amulet', 'set', 'talisman', 'ee', 'reactor', 'module'), true],
     slug: [str, true],
     name: [str, true],
     icon: [str, true],
@@ -184,6 +184,37 @@ describe('extraits du contrat : les consommateurs les rendent', () => {
       const embed = itemEmbed(i, SITE, IMG).toJSON();
       expect(embed.thumbnail?.url).toBe(`${IMG}${i.icon}`);
       expect(flat(embed)).toContain(`(${SITE}${i.href})`);
+      expect(flat(embed)).not.toContain('undefined');
+    }
+  });
+
+  it('/item : pièces Chaos (reactor, module) acceptées avant que le site ne les serve', () => {
+    // Forme attendue du site (mêmes champs pré-formatés que les autres types) ;
+    // à remplacer par l'extrait réel quand `/api/bot/items` les servira.
+    const chaos: WikiItem[] = [
+      {
+        type: 'reactor',
+        slug: 'chaos-reactor',
+        name: 'Chaos Reactor',
+        icon: 'TI_Reactor_Attack',
+        effectName: 'Reactor lines',
+        effectTiers: ['ATK +5%', 'CHC +4%', 'CHD +6%'],
+        href: '/equipment/chaos-reactor',
+      },
+      {
+        type: 'module',
+        slug: 'chaos-module-striker',
+        name: 'Chaos Module – Striker',
+        icon: 'TI_Module_Attack',
+        classLimit: 'Striker',
+        effectName: 'Module Effects',
+        effectTiers: ['ATK +10%'],
+      },
+    ];
+    for (const i of chaos) {
+      expect(shapeErrors(i, SHAPES.items)).toEqual([]);
+      const embed = itemEmbed(i, SITE, IMG).toJSON();
+      expect(embed.title).toBe(i.name);
       expect(flat(embed)).not.toContain('undefined');
     }
   });

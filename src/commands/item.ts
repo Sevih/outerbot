@@ -18,7 +18,9 @@ const TYPE_CHOICES = [
   { name: 'Set', value: 'set' },
   { name: 'Exclusive Equipment', value: 'ee' },
   { name: 'Talisman', value: 'talisman' },
-] as const;
+  { name: 'Chaos Reactor', value: 'reactor' },
+  { name: 'Chaos Module', value: 'module' },
+] as const satisfies readonly { name: string; value: WikiItem['type'] }[];
 
 /** Embed d'un équipement ; sans `href` du site, la ligne de lien est omise. */
 export function itemEmbed(item: WikiItem, siteBaseUrl: string, imgBaseUrl: string): EmbedBuilder {
@@ -42,7 +44,7 @@ export function itemEmbed(item: WikiItem, siteBaseUrl: string, imgBaseUrl: strin
 export const itemCommand: Command = {
   data: new SlashCommandBuilder()
     .setName('item')
-    .setDescription('Search for an item (weapon, amulet, set, EE, talisman)')
+    .setDescription('Search for an item (weapon, amulet, set, EE, talisman, Chaos gear)')
     .addStringOption((o) =>
       o
         .setName('type')
