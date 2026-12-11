@@ -47,6 +47,25 @@
     "href": "/equipment/adaptable-gatling"
   },
   {
+    "type": "module",
+    "slug": "chaos-module-defender-epic-fixed",
+    "name": "Chaos Module – Defender [Epic, Fixed]",
+    "icon": "/images/items/TI_Module_Defense.webp",
+    "classLimit": "Defender",
+    "effectName": "Module Effects",
+    "effectTiers": ["Reduces damage allies take from attacks that target all allies by 12%."],
+    "href": "/equipment/chaos-module-defender-epic-fixed"
+  },
+  {
+    "type": "reactor",
+    "slug": "chaos-reactor-epic-fixed",
+    "name": "Chaos Reactor [Epic, Fixed]",
+    "icon": "/images/items/TI_Reactor_Attack.webp",
+    "effectName": "Reactor Lines",
+    "effectTiers": ["Line 1: Attack 8%", "Line 2: Defense 8%"],
+    "href": "/equipment/chaos-reactor-epic-fixed"
+  },
+  {
     "type": "set",
     "slug": "attack-set",
     "name": "Attack Set",
