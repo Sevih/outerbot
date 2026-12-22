@@ -181,7 +181,9 @@ async function createMissingPosts(
 
 /** Cron du sync — démarre la boucle périodique (et un premier passage). */
 export function startForumSyncLoop(client: Client, store: Store): NodeJS.Timeout {
-  void syncForumPosts(client, store).catch((e) => logger.error('forum-sync initial échoué', e));
+  void syncForumPosts(client, store, true).catch((e) =>
+    logger.error('forum-sync initial échoué', e),
+  );
   return setInterval(() => {
     void syncForumPosts(client, store, true).catch((e) =>
       logger.error('forum-sync périodique échoué', e),

@@ -7,10 +7,11 @@
  * routes dédiées `/api/bot/*` (ISR côté site). Contrat volontairement MINCE :
  * uniquement ce que les embeds Discord affichent.
  *
- * Cache mémoire TTL : les commandes ne déclenchent jamais un fetch synchrone
- * pénible — un autocomplete tape dans le cache, point. Si le site est
- * injoignable au refresh, on GARDE la version précédente (stale) : le bot
- * dégrade, il ne casse pas.
+ * Cache mémoire TTL : une commande n'attend jamais un refresh. Donnée périmée,
+ * elle est servie tout de suite et se rafraîchit en arrière-plan ; si le site est
+ * injoignable, on GARDE la version précédente (stale) : le bot dégrade, il ne
+ * casse pas. Discord ne laisse que 3 s pour répondre : sans rien en cache, on
+ * renonce avant, et la lecture finit seule pour la commande suivante.
  */
 import { config } from '../config.js';
 import { logger } from '../lib/logger.js';
@@ -120,10 +121,15 @@ interface CacheEntry<T> {
 
 const TTL_MS = 60 * 60 * 1000; // 1 h — le cron de sync force un refresh de toute façon.
 
+/** Attente maximale d'une commande quand le cache est vide. */
+const FIRST_LOAD_MS = 2_000;
+
 export class WikiClient {
   private characters?: CacheEntry<WikiCharacter[]>;
   private guides?: CacheEntry<WikiGuide[]>;
   private items?: CacheEntry<WikiItem[]>;
+  /** Lectures en cours, par route : un seul appel à la fois. */
+  private readonly loading = new Map<string, Promise<unknown>>();
 
   private async fetchJson<T>(path: string): Promise<T> {
     const res = await fetch(`${config.wikiApiUrl}${path}`, {
@@ -136,9 +142,25 @@ export class WikiClient {
     return data as T;
   }
 
+  /** Lit la route et range le résultat ; rejoint la lecture déjà en cours. */
+  private load<T>(path: string, put: (e: CacheEntry<T>) => void): Promise<T> {
+    const current = this.loading.get(path) as Promise<T> | undefined;
+    if (current) return current;
+    const run = this.fetchJson<T>(path)
+      .then((data) => {
+        put({ data, fetchedAt: Date.now() });
+        return data;
+      })
+      .finally(() => this.loading.delete(path));
+    this.loading.set(path, run);
+    return run;
+  }
+
   /**
-   * Lecture avec cache TTL + repli stale : une erreur de refresh LOG et sert
-   * l'ancienne donnée ; elle ne remonte que s'il n'y a jamais rien eu.
+   * Lecture avec cache TTL. Périmé : l'ancienne donnée part tout de suite, le
+   * refresh suit en arrière-plan. `force` (forum-sync, resync) attend le site ;
+   * une erreur y est journalisée et sert l'ancienne donnée. Elle ne remonte que
+   * s'il n'y a jamais rien eu.
    */
   private async cached<T>(
     entry: CacheEntry<T> | undefined,
@@ -146,19 +168,22 @@ export class WikiClient {
     put: (e: CacheEntry<T>) => void,
     force = false,
   ): Promise<T> {
-    const fresh = entry && !force && Date.now() - entry.fetchedAt < TTL_MS;
-    if (fresh) return entry.data;
-    try {
-      const data = await this.fetchJson<T>(path);
-      put({ data, fetchedAt: Date.now() });
-      return data;
-    } catch (e) {
-      if (entry) {
+    if (entry && !force && Date.now() - entry.fetchedAt < TTL_MS) return entry.data;
+    const load = this.load(path, put);
+    if (entry) {
+      const settled = load.catch((e: unknown) => {
         logger.warn(`wiki: refresh ${path} échoué, données stale servies`, e);
         return entry.data;
-      }
-      throw e;
+      });
+      return force ? settled : entry.data;
     }
+    if (force) return load;
+
+    let timer: NodeJS.Timeout | undefined;
+    const tooSlow = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${path} : pas encore de réponse`)), FIRST_LOAD_MS);
+    });
+    return Promise.race([load, tooSlow]).finally(() => clearTimeout(timer));
   }
 
   getCharacters(force = false): Promise<WikiCharacter[]> {
