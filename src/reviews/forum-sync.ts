@@ -64,14 +64,21 @@ export function welcomeMessage(c: WikiCharacter, siteBaseUrl: string): string {
 const cap = (s: string): string => (s ? s[0]!.toUpperCase() + s.slice(1) : s);
 
 /**
- * Remplit les ids manquants d'après la liste du site ; les slugs qu'elle ne
- * connaît pas sont journalisés (et montrés par /status). Appelé sous le verrou
+ * Remplit les ids manquants d'après la liste du site, puis réécrit les slugs des
+ * persos renommés ; les slugs qu'elle ne connaît pas sont journalisés (et
+ * montrés par /status). Appelé sous le verrou
  * de l'index, par le forum-sync et le resync.
  */
 export function fillCharacterIds(store: Store, characters: readonly WikiCharacter[]): void {
   const unresolved = store.backfillCharacterIds(characters);
   if (unresolved.length) {
     logger.warn(`index : ${unresolved.length} slug(s) sans id de perso`, { unresolved });
+  }
+  // Perso renommé : son ancien slug doit être libre avant qu'un autre le reprenne.
+  try {
+    store.refreshSlugs(characters);
+  } catch (e) {
+    logger.warn('index : slugs renommés non réécrits', e);
   }
 }
 
@@ -125,6 +132,14 @@ async function createMissingPosts(
   for (const tag of forum.availableTags) tagIds.set(tag.name.toLowerCase(), tag.id);
 
   for (const c of missing) {
+    // Vérifié AVANT de créer : `threads.slug` est unique, un post créé puis
+    // refusé par la base serait recréé, en double, à chaque passage.
+    if (store.threadSlugTaken(c.slug)) {
+      report.failed.push(c.slug);
+      logger.error('post non créé : slug déjà porté par un autre post', { slug: c.slug, id: c.id });
+      continue;
+    }
+
     const appliedTags = [
       tagIds.get(c.element.toLowerCase()),
       tagIds.get(c.class.toLowerCase()),
@@ -139,7 +154,15 @@ async function createMissingPosts(
         message: { content: welcomeMessage(c, config.siteBaseUrl) },
         appliedTags,
       });
-      store.registerThread(thread.id, c.id, c.slug);
+      try {
+        store.registerThread(thread.id, c.id, c.slug);
+      } catch (e) {
+        // Un post que l'index ignore serait recréé au passage suivant.
+        await thread.delete().catch((err: unknown) => {
+          logger.error('post non enregistré ET non supprimé, à retirer à la main', err);
+        });
+        throw e;
+      }
       report.created.push(c.slug);
       logger.info('post forum créé', { slug: c.slug, threadId: thread.id });
     } catch (e) {

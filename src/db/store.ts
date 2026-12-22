@@ -143,6 +143,34 @@ export class Store {
     return this.unresolvedSlugs();
   }
 
+  /**
+   * Réécrit le slug courant sur les lignes d'un perso renommé, dans les trois
+   * tables, en une transaction : un slug libéré redevient libre pour le perso
+   * qui le reprend. Passe par un slug d'attente (`~id`), pour que deux persos
+   * puissent échanger le leur. Lève si un slug voulu est tenu par une ligne que
+   * la liste ne couvre pas (sans id, ou d'un perso que le site ne sert plus) :
+   * rien n'est alors changé.
+   */
+  refreshSlugs(characters: readonly { id: string; slug: string }[]): void {
+    this.db.transaction(() => {
+      for (const table of ['threads', 'reviews', 'build_threads']) {
+        const park = this.db.prepare(
+          `UPDATE ${table} SET slug = '~' || character_id WHERE character_id = ? AND slug <> ?`,
+        );
+        const settle = this.db.prepare(
+          `UPDATE ${table} SET slug = ? WHERE character_id = ? AND slug <> ?`,
+        );
+        const renamed = characters.filter((c) => park.run(c.id, c.slug).changes > 0);
+        for (const c of renamed) settle.run(c.slug, c.id, c.slug);
+      }
+    })();
+  }
+
+  /** Un post de l'index porte-t-il déjà ce slug ? (`threads.slug` est unique.) */
+  threadSlugTaken(slug: string): boolean {
+    return Boolean(this.db.prepare('SELECT 1 FROM threads WHERE slug = ?').get(slug));
+  }
+
   /** Slugs de lignes encore sans id, toutes tables confondues (/status). */
   unresolvedSlugs(): string[] {
     const rows = this.db

@@ -166,6 +166,22 @@ describe('Store', () => {
     expect(store.hasReview('2000009', 'u1')).toBe(true);
   });
 
+  it('refreshSlugs : deux persos échangent leur slug ; tout ou rien si un slug est tenu', () => {
+    const db = new Store(openDb(':memory:'));
+    db.registerThread('a', '1', 'x');
+    db.registerThread('b', '2', 'y');
+    db.refreshSlugs([
+      { id: '1', slug: 'y' },
+      { id: '2', slug: 'x' },
+    ]);
+    expect(db.characterForThread('a')?.slug).toBe('y');
+    expect(db.characterForThread('b')?.slug).toBe('x');
+
+    db.registerThread('c', null, 'z'); // sans id : la liste ne le couvre pas
+    expect(() => db.refreshSlugs([{ id: '1', slug: 'z' }])).toThrow();
+    expect(db.characterForThread('a')?.slug).toBe('y');
+  });
+
   it('builds curés : set/get/remove (ex-threads.json)', () => {
     store.setBuildThread('1', 'dahlia', '111', '222');
     expect(store.buildThread('1')).toEqual({ threadId: '111', infoThreadId: '222' });

@@ -157,7 +157,19 @@ async function rebuildIndex(client: Client, store: Store): Promise<ResyncReport>
   const needRoles = config.reviews.allowedRoleIds.length > 0;
   const now = Date.now();
 
-  for (const thread of await fetchAllThreads(forum)) {
+  // Un seul post par perso, et par slug (index uniques) : les posts connus de la
+  // base passent d'abord, puis les plus anciens. Un second post au nom d'un perso
+  // déjà pris est signalé ; l'écrire ferait échouer tout le resync.
+  const scanned = (await fetchAllThreads(forum)).sort(
+    (a, b) =>
+      Number(knownByThread.has(b.id)) - Number(knownByThread.has(a.id)) ||
+      a.id.length - b.id.length ||
+      (a.id < b.id ? -1 : 1),
+  );
+  const takenIds = new Set<string>();
+  const takenSlugs = new Set<string>();
+
+  for (const thread of scanned) {
     const known = knownByThread.get(thread.id);
     // Un post connu de la DB garde ce qu'elle dit, même sans id : son nom ne
     // décide pas (un ancien post « Snow » d'un slug périmé prendrait l'id du
@@ -171,6 +183,16 @@ async function rebuildIndex(client: Client, store: Store): Promise<ResyncReport>
       unresolved.push(thread.name);
       continue;
     }
+    if ((characterId !== null && takenIds.has(characterId)) || takenSlugs.has(slug)) {
+      unresolved.push(`${thread.name} (doublon)`);
+      logger.warn('resync : second post pour un même perso, laissé hors de l’index', {
+        threadId: thread.id,
+        slug,
+      });
+      continue;
+    }
+    if (characterId !== null) takenIds.add(characterId);
+    takenSlugs.add(slug);
     threads.push({ threadId: thread.id, characterId, slug });
 
     try {

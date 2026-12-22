@@ -256,6 +256,100 @@ describe('id du perso : migration v3 et renommage', () => {
   });
 });
 
+/** Faux client à plusieurs fils ; `fetch` rend une page de messages ou lève. */
+function forumClient(
+  threads: { id: string; name: string; fetch?: () => Promise<unknown> }[],
+  create = vi.fn(),
+) {
+  const all = threads.map(({ id, name, fetch }) => ({
+    id,
+    name,
+    messages: { fetch: fetch ?? (() => Promise.resolve(new Collection())) },
+  }));
+  const forum = {
+    type: ChannelType.GuildForum,
+    availableTags: [],
+    threads: {
+      create,
+      fetch: () => Promise.resolve({ threads: new Collection(all.map((t) => [t.id, t])) }),
+      fetchArchived: () => Promise.resolve({ threads: new Collection(), hasMore: false }),
+    },
+  };
+  return { channels: { fetch: () => Promise.resolve(forum) } } as unknown as Client;
+}
+
+describe('resync : deux posts au nom d’un même perso', () => {
+  it('garde le post connu de la base et signale l’autre', async () => {
+    const client = forumClient([
+      { id: 't0', name: 'Dahlia' }, // plus ancien, mais inconnu de la base
+      { id: 't1', name: 'Dahlia' },
+    ]);
+    const report = await resyncFromDiscord(client, store);
+    expect(report.unresolved).toEqual(['Dahlia (doublon)']);
+    expect(store.allThreads().map((t) => t.threadId)).toEqual(['t1']);
+  });
+
+  it('base vide : garde le plus ancien', async () => {
+    store = new Store(openDb(':memory:'));
+    const client = forumClient([
+      { id: '1000', name: 'Dahlia' },
+      { id: '999', name: 'Dahlia' },
+    ]);
+    const report = await resyncFromDiscord(client, store);
+    expect(report.threads).toBe(1);
+    expect(store.allThreads().map((t) => t.threadId)).toEqual(['999']);
+  });
+});
+
+describe('forum-sync : un slug repris ne crée pas de post en double', () => {
+  const NEWCOMER: WikiCharacter = { ...DAHLIA, id: '2', name: 'Nouvelle Dahlia' };
+
+  /** Un passage sans attendre le vrai délai entre deux créations de posts. */
+  async function syncNow(create: Parameters<typeof forumClient>[1]) {
+    vi.useFakeTimers();
+    try {
+      const run = syncForumPosts(forumClient([], create), store, true);
+      await vi.runAllTimersAsync();
+      return await run;
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+
+  it('slug libéré par un renommage : l’ancien perso suit, le nouveau reçoit son post', async () => {
+    store.setBuildThread('1', 'dahlia', '111');
+    getCharacters.mockResolvedValue([{ ...DAHLIA, slug: 'dahlia-prime' }, NEWCOMER]);
+    const create = vi.fn().mockResolvedValue({ id: 't2' });
+    const report = await syncNow(create);
+    expect(report).toMatchObject({ created: ['dahlia'], failed: [] });
+    expect(store.characterForThread('t1')).toEqual({ characterId: '1', slug: 'dahlia-prime' });
+    expect(store.characterForThread('t2')).toEqual({ characterId: '2', slug: 'dahlia' });
+    // Le lien de build du nouveau ne heurte plus l'ancien slug.
+    store.setBuildThread('2', 'dahlia', '222');
+    expect(store.buildThread('1')?.threadId).toBe('111');
+  });
+
+  it('slug encore tenu par un perso que le site ne sert plus : rien n’est créé', async () => {
+    getCharacters.mockResolvedValue([NEWCOMER]);
+    const create = vi.fn();
+    const report = await syncNow(create);
+    expect(report).toMatchObject({ created: [], failed: ['dahlia'] });
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('enregistrement refusé par la base : le post créé est supprimé', async () => {
+    getCharacters.mockResolvedValue([DAHLIA, { ...NEWCOMER, slug: 'nouvelle' }]);
+    vi.spyOn(store, 'registerThread').mockImplementationOnce(() => {
+      throw new Error('disque plein');
+    });
+    const remove = vi.fn().mockResolvedValue(undefined);
+    const create = vi.fn().mockResolvedValue({ id: 't2', delete: remove });
+    const report = await syncNow(create);
+    expect(report.failed).toEqual(['nouvelle']);
+    expect(remove).toHaveBeenCalledOnce();
+  });
+});
+
 describe('tryAddReview — dépôt en direct par id', () => {
   const live = (id: string, threadId = 't1') =>
     ({
