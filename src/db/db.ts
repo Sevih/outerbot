@@ -2,7 +2,9 @@
  * SQLite — l'ÉTAT DE TRAVAIL du bot, jamais la source de vérité.
  *
  * Discord porte le contenu (messages du forum, réactions) : cette base n'est
- * qu'un INDEX reconstructible à tout moment (`/resync`). Elle remplace les
+ * qu'un INDEX reconstructible à tout moment (`/resync`), sauf deux tables :
+ * `build_threads`, saisie par `/admin link` et à SAUVEGARDER, et `announcements`,
+ * dont la perte est sans suite (cf. v2). Elle remplace les
  * fichiers JSON plats du bot V2 (reviews.json / review-threads.json /
  * threads.json), qui étaient committés dans le repo et réécrits en entier à
  * chaque mutation.

@@ -22,7 +22,9 @@ qui héberge les deux vit dans un repo d'Infrastructure-as-Code resté privé.
 
 - **Discord est la source de vérité** du contenu ; SQLite (`data/outerbot.sqlite`)
   n'est qu'un **index reconstructible** — `/admin resync` rescanne tout
-  (threads actifs + archivés, TOUS les messages, scores recalculés).
+  (threads actifs + archivés, TOUS les messages, scores recalculés). Exception :
+  les liens de build de `/admin link` n'existent que dans cette base, elle est
+  donc à sauvegarder.
 - **Un perso est désigné par son id** (`id` de `/api/bot/characters`, stable),
   posé par le bot à la création du post forum, jamais déduit du nom du thread.
   Posts, reviews et liens de build sont indexés par id ; le slug, dérivé du nom
