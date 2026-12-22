@@ -72,6 +72,9 @@ export const config = {
   /** Cadence du sync automatique persos → posts forum (ms). */
   syncIntervalMs: positiveNumber('SYNC_INTERVAL_HOURS', 6) * 60 * 60 * 1000,
 
+  /** Rattrapage de l'index depuis Discord : au démarrage, puis à cette cadence (ms). */
+  catchUpIntervalMs: 24 * 60 * 60 * 1000,
+
   coupons: {
     /** Rôles staff autorisés à /coupon (l'admin du bot l'est toujours). */
     staffRoleIds: rolesWithoutGuild('STAFF_ROLE_IDS', csv('STAFF_ROLE_IDS'), guildId),

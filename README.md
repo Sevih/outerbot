@@ -73,6 +73,10 @@ pnpm test                 # cœur pur + store (base mémoire)
 ## Exploitation
 
 - Premier démarrage (ou base perdue) : resync automatique depuis Discord.
+- Chaque démarrage, puis une fois par jour : rattrapage en arrière-plan de ce qui
+  s'est passé pendant un arrêt (reviews, éditions, suppressions, votes). Il garde
+  les reviews déjà admises ; seul `/admin resync` réapplique les règles de dépôt
+  (âge de compte, rôle) à toutes.
 - `/status` : état complet (reviews, données wiki, persos sans thread).
 - `/health` (HTTP) : healthcheck Docker.
 - Les threads hérités de l'ancien bot sont reliés par NOM lors du resync ; les

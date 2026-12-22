@@ -259,12 +259,13 @@ describe('id du perso : migration v3 et renommage', () => {
 
 /** Faux client à plusieurs fils ; `fetch` rend une page de messages ou lève. */
 function forumClient(
-  threads: { id: string; name: string; fetch?: () => Promise<unknown> }[],
+  threads: { id: string; name: string; archived?: boolean; fetch?: () => Promise<unknown> }[],
   create = vi.fn(),
 ) {
-  const all = threads.map(({ id, name, fetch }) => ({
+  const all = threads.map(({ id, name, archived, fetch }) => ({
     id,
     name,
+    archived,
     messages: { fetch: fetch ?? (() => Promise.resolve(new Collection())) },
   }));
   const forum = {
@@ -309,7 +310,11 @@ describe('resync : un fil mal lu ne fait perdre aucune review', () => {
 
   it('lecture complète : une review effacée sur Discord sort bien de l’index', async () => {
     store.addReview(indexedReview('1', 'dahlia'));
-    const report = await resyncFromDiscord(forumClient([{ id: 't1', name: 'Dahlia' }]), store);
+    const fetch = () => Promise.resolve(page(msg('m0', 'bot', 'Accueil', '2026-06-01T00:00:00Z')));
+    const report = await resyncFromDiscord(
+      forumClient([{ id: 't1', name: 'Dahlia', fetch }]),
+      store,
+    );
     expect(report.incomplete).toEqual([]);
     expect(store.reviewsFor('1')).toEqual([]);
   });
@@ -430,6 +435,80 @@ describe('resync : un post connu absent de la liste du forum', () => {
     );
     await expect(run).rejects.toThrow('503');
     expect(store.countReviews()).toBe(1);
+  });
+});
+
+describe('rattrapage automatique', () => {
+  const YOUNG = Date.now();
+  /** Un message dont l'auteur ne passe pas le garde-fou (compte trop récent). */
+  const refusedMsg = (...args: Parameters<typeof msg>) => {
+    const m = msg(...args);
+    m.author.createdTimestamp = YOUNG;
+    return m;
+  };
+  const run = (messages: unknown[], catchUp = true, archived = false) => {
+    const client = forumClient([
+      {
+        id: 't1',
+        name: 'Dahlia',
+        archived,
+        fetch: () => Promise.resolve(page(...(messages as ReturnType<typeof msg>[]))),
+      },
+    ]);
+    return resyncFromDiscord(client, store, { catchUp });
+  };
+  const ids = () => store.reviewsFor('1').map((r) => r.id);
+
+  it('review postée pendant l’arrêt : indexée, avec les réactions qui manquent', async () => {
+    const react = vi.fn().mockResolvedValue(undefined);
+    const posted = msg('m2', 'u2', '5/5\nPendant l’arrêt.', '2026-07-02T00:00:00Z', [
+      ['👍', { count: 1, me: true }],
+    ]);
+    await run([Object.assign(posted, { react })]);
+    expect(ids()).toEqual(['m2']);
+    expect(react.mock.calls.flat()).toEqual(['✅', '👎']);
+  });
+
+  it('fil archivé, ou review déjà connue : aucune réaction', async () => {
+    const react = vi.fn().mockResolvedValue(undefined);
+    const posted = () =>
+      Object.assign(msg('m2', 'u2', '5/5\nAvis.', '2026-07-02T00:00:00Z'), { react });
+    await run([posted()], true, true);
+    await run([posted()]);
+    expect(ids()).toEqual(['m2']);
+    expect(react).not.toHaveBeenCalled();
+  });
+
+  it('review déjà admise : gardée même si son auteur ne passe plus le garde-fou', async () => {
+    store.addReview(indexedReview('1', 'dahlia'));
+    const old = () => refusedMsg('m1', 'u1', '4/5\nAvis.', '2026-07-01T00:00:00Z');
+    const fresh = () => refusedMsg('m2', 'u2', '5/5\nRefusé.', '2026-07-02T00:00:00Z');
+    expect((await run([fresh(), old()])).refused).toBe(1);
+    expect(ids()).toEqual(['m1']);
+    // `/admin resync` réapplique la règle à tout, comme avant.
+    expect((await run([fresh(), old()], false)).refused).toBe(2);
+    expect(ids()).toEqual([]);
+  });
+
+  it('un message plus ancien, jamais admis, ne prend pas la place de la review', async () => {
+    store.addReview(indexedReview('1', 'dahlia'));
+    await run([
+      msg('m1', 'u1', '4/5\nAvis.', '2026-07-01T00:00:00Z'),
+      msg('m0', 'u1', '1/5\nPlus ancien.', '2026-06-01T00:00:00Z'),
+    ]);
+    expect(ids()).toEqual(['m1']);
+  });
+
+  it('review effacée pendant l’arrêt : elle sort de l’index', async () => {
+    store.addReview(indexedReview('1', 'dahlia'));
+    await run([msg('m0', 'x', 'Accueil', '2026-06-01T00:00:00Z')]);
+    expect(ids()).toEqual([]);
+  });
+
+  it('historique illisible (aucun message rendu) : l’index n’est pas vidé', async () => {
+    store.addReview(indexedReview('1', 'dahlia'));
+    expect((await run([])).incomplete).toEqual(['Dahlia']);
+    expect(ids()).toEqual(['m1']);
   });
 });
 

@@ -19,6 +19,11 @@
  * fils où il s'est passé quelque chose pendant le scan sont relus avant
  * l'écriture (cf. thread-activity.ts).
  *
+ * Deux usages : `/admin resync`, qui réapplique les règles de dépôt à tout, et
+ * le rattrapage automatique (`catchUp`, au démarrage puis chaque jour), qui ne
+ * les applique qu'aux messages nouveaux pour l'index : une review déjà admise ne
+ * disparaît pas du site parce que son auteur a quitté le serveur.
+ *
  * Même index que le direct : un membre garde sa PLUS ANCIENNE review au format
  * (le direct garde la première et efface les suivantes), et le score ne compte
  * pas la réaction du bot, seulement si elle est là.
@@ -140,23 +145,34 @@ type ScanState = 'complete' | 'incomplete' | 'gone';
 
 /**
  * La plus ancienne review au format de chaque membre dans un fil. Discord rend
- * les messages du plus récent au plus ancien : on compare les dates. Un scan
+ * les messages du plus récent au plus ancien : on compare les dates. Une review
+ * d'`admitted` (déjà dans l'index) garde sa place quoi qu'il arrive. Un scan
  * interrompu rend ce qu'il a déjà lu, `incomplete` ; un fil supprimé, `gone`.
  */
-async function firstReviewByUser(thread: AnyThreadChannel): Promise<{
+async function firstReviewByUser(
+  thread: AnyThreadChannel,
+  admitted: ReadonlySet<string>,
+): Promise<{
   first: Map<string, { message: Message; rating: number; text: string }>;
   state: ScanState;
 }> {
   const first = new Map<string, { message: Message; rating: number; text: string }>();
+  let read = 0;
   try {
     for await (const message of allMessages(thread)) {
+      read++;
       if (message.author.bot) continue;
       const parsed = parseReview(message.content);
       if (!parsed) continue;
       const text = sanitizeReviewText(parsed.text, config.reviews.maxTextLength);
       if (!text) continue;
       const seen = first.get(message.author.id);
-      if (!seen || message.createdTimestamp < seen.message.createdTimestamp) {
+      const kept = seen && admitted.has(seen.message.id);
+      if (
+        !seen ||
+        (!kept && message.createdTimestamp < seen.message.createdTimestamp) ||
+        admitted.has(message.id)
+      ) {
         first.set(message.author.id, { message, rating: parsed.rating, text });
       }
     }
@@ -165,7 +181,10 @@ async function firstReviewByUser(thread: AnyThreadChannel): Promise<{
     logger.warn(`resync : scan du thread « ${thread.name} » incomplet`, e);
     return { first, state: 'incomplete' };
   }
-  return { first, state: 'complete' };
+  // Un post garde au moins son message d'accueil. Aucun message : le plus souvent
+  // le bot n'a plus le droit de lire l'historique (Discord répond alors une liste
+  // vide, sans erreur). On ne vide pas l'index là-dessus.
+  return { first, state: read > 0 ? 'complete' : 'incomplete' };
 }
 
 /** Un post à indexer, et ce que sa dernière lecture a donné. */
@@ -175,18 +194,46 @@ interface Post {
   slug: string;
   state: ScanState;
   found: NewReview[];
+  /** Les messages de `found`, par id. */
+  messages: Map<string, Message>;
   /** Messages au format écartés par `reviewGate`. */
   refused: number;
 }
 
-export function resyncFromDiscord(client: Client, store: Store): Promise<ResyncReport> {
-  return withIndexLock(() => withThreadActivity((touched) => rebuildIndex(client, store, touched)));
+/**
+ * Pose sur les reviews rattrapées les réactions du dépôt en direct (✅ et amorce
+ * des votes). Un fil archivé les refuse, et un échec ne change rien à l'index.
+ */
+async function confirmCaughtUp(posts: Post[], caughtUp: NewReview[]): Promise<void> {
+  const byThread = new Map(posts.map((p) => [p.thread.id, p]));
+  for (const { threadId, messageId } of caughtUp) {
+    const post = byThread.get(threadId);
+    const message = post?.messages.get(messageId);
+    if (!message || post?.thread.archived) continue;
+    for (const emoji of ['✅', '👍', '👎']) {
+      if (!message.reactions.cache.get(emoji)?.me) await message.react(emoji).catch(() => {});
+    }
+  }
+  if (caughtUp.length) {
+    logger.info('reviews rattrapées', { messageIds: caughtUp.map((r) => r.messageId) });
+  }
+}
+
+export function resyncFromDiscord(
+  client: Client,
+  store: Store,
+  options: { catchUp?: boolean } = {},
+): Promise<ResyncReport> {
+  return withIndexLock(() =>
+    withThreadActivity((touched) => rebuildIndex(client, store, touched, options.catchUp ?? false)),
+  );
 }
 
 async function rebuildIndex(
   client: Client,
   store: Store,
   touched: Set<string>,
+  catchUp: boolean,
 ): Promise<ResyncReport> {
   const forum = (await client.channels.fetch(config.reviews.forumChannelId)) as ForumChannel;
   if (forum?.type !== ChannelType.GuildForum) {
@@ -228,22 +275,28 @@ async function rebuildIndex(
     const { thread, characterId, slug } = post;
     // Oublié AVANT la lecture : ce qui arrive pendant la fera refaire.
     touched.delete(thread.id);
-    const { first, state } = await firstReviewByUser(thread);
-    Object.assign(post, { state, found: [], refused: 0 });
+    const admitted = new Set(
+      catchUp ? store.reviewsInThread(thread.id).map((r) => r.messageId) : [],
+    );
+    const { first, state } = await firstReviewByUser(thread, admitted);
+    Object.assign(post, { state, found: [], messages: new Map(), refused: 0 });
     if (state === 'gone') return;
     try {
       for (const { message, rating, text } of first.values()) {
         // Même garde-fou que le dépôt en direct (listener).
-        const gate = reviewGate(
-          message.author.createdTimestamp,
-          needRoles ? await memberRoles(message) : null,
-          now,
-          config.reviews,
-        );
-        if (!gate.allowed) {
+        const allowed =
+          admitted.has(message.id) ||
+          reviewGate(
+            message.author.createdTimestamp,
+            needRoles ? await memberRoles(message) : null,
+            now,
+            config.reviews,
+          ).allowed;
+        if (!allowed) {
           post.refused++;
           continue;
         }
+        post.messages.set(message.id, message);
         post.found.push({
           messageId: message.id,
           threadId: thread.id,
@@ -293,7 +346,15 @@ async function rebuildIndex(
     if (characterId !== null) takenIds.add(characterId);
     takenSlugs.add(slug);
 
-    const post: Post = { thread, characterId, slug, state: 'incomplete', found: [], refused: 0 };
+    const post: Post = {
+      thread,
+      characterId,
+      slug,
+      state: 'incomplete',
+      found: [],
+      messages: new Map(),
+      refused: 0,
+    };
     posts.push(post);
     await scan(post);
   }
@@ -336,6 +397,7 @@ async function rebuildIndex(
     reviews.push(...byUser.values());
   }
 
+  const caughtUp = catchUp ? reviews.filter((r) => !store.hasMessage(r.messageId)) : [];
   store.replaceAll(threads, reviews);
   store.setMeta('lastResync', new Date().toISOString());
 
@@ -346,6 +408,7 @@ async function rebuildIndex(
     unresolved,
     incomplete,
   };
-  logger.info('resync terminé', report);
+  logger.info(catchUp ? 'rattrapage terminé' : 'resync terminé', report);
+  await confirmCaughtUp(posts, caughtUp);
   return report;
 }

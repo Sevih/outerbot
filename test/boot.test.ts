@@ -3,7 +3,7 @@
  * bloque pas tout, il se retente jusqu'à réussir, puis la boucle démarre.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { indexThenStart } from '../src/reviews/boot.js';
+import { indexThenStart, startCatchUpLoop } from '../src/reviews/boot.js';
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -71,5 +71,26 @@ describe('indexThenStart', () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(d.resync).toHaveBeenCalledOnce();
     expect(d.start).toHaveBeenCalledOnce();
+  });
+});
+
+describe('startCatchUpLoop', () => {
+  it('au démarrage, puis à chaque période ; un échec se retente plus tôt', async () => {
+    const catchUp = vi
+      .fn<() => Promise<void>>()
+      .mockRejectedValueOnce(new Error('site pas prêt'))
+      .mockResolvedValue(undefined);
+    const onError = vi.fn();
+    await startCatchUpLoop({ catchUp, onError, everyMs: 1000, retryMs: 100 });
+    expect(catchUp).toHaveBeenCalledOnce();
+    expect(onError).toHaveBeenCalledOnce();
+
+    await vi.advanceTimersByTimeAsync(100);
+    expect(catchUp).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(catchUp).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(catchUp).toHaveBeenCalledTimes(3);
+    expect(onError).toHaveBeenCalledOnce();
   });
 });

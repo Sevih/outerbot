@@ -5,7 +5,9 @@
  *      journal du site), API HTTP, boucle de forum-sync ;
  *   3. si la base est VIDE de threads (premier démarrage / migration), un
  *      resync complet depuis Discord reconstruit l'index tout seul, AVANT le
- *      forum-sync, et se retente tant qu'il échoue.
+ *      forum-sync, et se retente tant qu'il échoue ;
+ *   4. sinon l'index se rattrape en arrière-plan (ce qui s'est passé pendant
+ *      l'arrêt), puis une fois par jour.
  * Arrêt propre sur SIGTERM/SIGINT (Docker stop).
  */
 import { Client, Events, GatewayIntentBits, MessageFlags } from 'discord.js';
@@ -19,7 +21,7 @@ import { REVIEW_PARTIALS, attachReviewListeners } from './reviews/listener.js';
 import { startForumSyncLoop } from './reviews/forum-sync.js';
 import { startAnnounceLoop } from './announce/announcer.js';
 import { resyncFromDiscord } from './reviews/resync.js';
-import { indexThenStart } from './reviews/boot.js';
+import { indexThenStart, startCatchUpLoop } from './reviews/boot.js';
 import { startHttpServer } from './http/server.js';
 
 const db = openDb(config.db.path);
@@ -52,7 +54,17 @@ client.once(Events.ClientReady, (ready) => {
   void indexThenStart({
     isEmpty: () => store.countThreads() === 0,
     resync: () => resyncFromDiscord(client, store),
-    start: () => startForumSyncLoop(client, store),
+    // Rattrapage d'abord : un post supprimé pendant l'arrêt doit être sorti de
+    // l'index pour que le forum-sync, qui attend derrière lui, le recrée.
+    start: () => {
+      void startCatchUpLoop({
+        catchUp: () => resyncFromDiscord(client, store, { catchUp: true }),
+        onError: (e) => logger.error('rattrapage de l’index échoué — nouvel essai dans 10 min', e),
+        everyMs: config.catchUpIntervalMs,
+        retryMs: 10 * 60_000,
+      });
+      startForumSyncLoop(client, store);
+    },
     onError: (e) => logger.error('resync de démarrage échoué — nouvel essai dans 1 min', e),
     retryMs: 60_000,
   });
