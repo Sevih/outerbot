@@ -54,7 +54,10 @@ export function parseReview(content: string): { rating: number; text: string } |
  */
 export function sanitizeReviewText(text: string, maxLength: number): string {
   const cleaned = text
-    .replace(/https?:\/\/\S+/gi, '')
+    // Lien markdown : son libellé reste, l'adresse part (sinon « [x]( » resterait).
+    .replace(/\[([^\]\n]*)\]\(<?https?:\/\/[^)\n]*\)/gi, '$1')
+    // Adresses nues, invitations Discord et « www. » écrits sans http compris.
+    .replace(/(?:https?:\/\/|\bwww\.|\bdiscord\.gg\/|\bdiscord(?:app)?\.com\/invite\/)\S+/gi, '')
     .replace(/<@[!&]?\d+>/g, '')
     .replace(/@(everyone|here)/g, '')
     .replace(/\n{3,}/g, '\n\n')

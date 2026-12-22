@@ -69,6 +69,28 @@ describe('sanitizeReviewText — rien d’exécutable ne passe, les emojis reste
     expect(clean).not.toContain('@');
   });
 
+  it('retire aussi les liens sans http et les invitations Discord (R-317)', () => {
+    for (const link of [
+      'www.spam.example/x',
+      'discord.gg/abc',
+      'Discord.com/invite/abc',
+      'discordapp.com/invite/abc',
+    ]) {
+      expect(sanitizeReviewText(`avant ${link} après`, 1000)).toBe('avant  après');
+    }
+    // Un simple mot n'est pas une adresse.
+    expect(sanitizeReviewText('voir le discord. gg, 4.5 de moyenne', 1000)).toBe(
+      'voir le discord. gg, 4.5 de moyenne',
+    );
+  });
+
+  it('lien markdown : garde le libellé, sans reste de syntaxe', () => {
+    expect(sanitizeReviewText('[mon guide](https://spam.example/a) utile', 1000)).toBe(
+      'mon guide utile',
+    );
+    expect(sanitizeReviewText('[discord.gg/abc](https://spam.example) fin', 1000)).toBe('fin');
+  });
+
   it('compacte les sauts de ligne et borne la longueur', () => {
     expect(sanitizeReviewText('a\n\n\n\nb', 1000)).toBe('a\n\nb');
     expect(sanitizeReviewText('x'.repeat(50), 10)).toHaveLength(10);
