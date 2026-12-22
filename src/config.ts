@@ -46,8 +46,6 @@ export const config = {
     minAccountAgeDays: positiveNumber('REVIEW_MIN_AGE_DAYS', 30, { allowZero: true }),
     /** Rôles requis pour poster (vide = tout le monde). */
     allowedRoleIds: rolesWithoutGuild('REVIEW_ROLE_IDS', csv('REVIEW_ROLE_IDS'), guildId),
-    /** Guilds dont les emojis custom sont autorisés dans le texte. */
-    allowedEmojiGuildIds: csv('REVIEW_EMOJI_GUILDS'),
     /** Longueur max du texte d'une review. */
     maxTextLength: 1000,
   },
