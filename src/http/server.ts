@@ -8,7 +8,7 @@
  * Réseau INTERNE uniquement (jamais exposée par Caddy) — pas d'auth, pas de
  * CORS : le seul client est le conteneur du site.
  */
-import { createServer, type Server } from 'node:http';
+import { createServer, type RequestListener, type Server } from 'node:http';
 import type { Client } from 'discord.js';
 import { config } from '../config.js';
 import { logger } from '../lib/logger.js';
@@ -33,14 +33,16 @@ export function reviewsForKey(
   return id ? store.reviewsFor(id, key) : store.reviewsForSlug(key);
 }
 
-export function startHttpServer(store: Store, client: Client): Server {
-  const server = createServer((req, res) => {
-    const url = new URL(req.url ?? '/', `http://localhost:${config.http.port}`);
+/** Le traitement d'une requête ; une erreur y répond 500, elle n'arrête pas le bot. */
+export function requestHandler(store: Store, client: Client): RequestListener {
+  const handle: RequestListener = (req, res) => {
+    const url = URL.parse(req.url ?? '/', `http://localhost:${config.http.port}`);
     const json = (status: number, body: unknown): void => {
       res.writeHead(status, { 'content-type': 'application/json' });
       res.end(JSON.stringify(body));
     };
 
+    if (!url) return json(400, { error: 'bad request' });
     if (req.method !== 'GET') return json(405, { error: 'method not allowed' });
 
     if (url.pathname === '/health') {
@@ -61,8 +63,20 @@ export function startHttpServer(store: Store, client: Client): Server {
     if (keyMatch) return json(200, reviewsForKey(store, keyMatch[1]!, wiki.peekCharacters()));
 
     return json(404, { error: 'not found' });
-  });
+  };
+  return (req, res) => {
+    try {
+      void handle(req, res);
+    } catch (e) {
+      logger.error('API HTTP : requête en erreur', e);
+      if (!res.headersSent) res.writeHead(500, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'internal error' }));
+    }
+  };
+}
 
+export function startHttpServer(store: Store, client: Client): Server {
+  const server = createServer(requestHandler(store, client));
   server.listen(config.http.port, () => {
     logger.info(`API HTTP démarrée sur :${config.http.port}`);
   });
