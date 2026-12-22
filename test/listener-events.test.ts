@@ -189,3 +189,25 @@ describe('fil en cache : chaque événement compte une seule fois', () => {
     expect(store.countThreads()).toBe(0);
   });
 });
+
+describe('message refusé', () => {
+  it('reste une minute avec la raison, le temps de copier son texte', async () => {
+    vi.useFakeTimers();
+    try {
+      const post = vi
+        .spyOn(client.rest, 'post')
+        .mockResolvedValue({ ...rest('raison'), id: '1500000000000000001' });
+      const del = vi.spyOn(client.rest, 'delete').mockResolvedValue(undefined);
+      message = rest('4/5 un long avis sur la même ligne');
+      gateway('MESSAGE_CREATE', { ...message, member: { roles: ['77'] } });
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect(post).toHaveBeenCalledOnce();
+      expect(del).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(del).toHaveBeenCalledTimes(2);
+      expect(store.countReviews()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

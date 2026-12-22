@@ -54,12 +54,22 @@ const REJECTION_MESSAGES: Record<ReviewRejection, string | null> = {
   unknown_thread: null, // pas un thread de review — silence
 };
 
-/** Répond, laisse lire, puis efface la question ET la réponse. */
-async function explainAndDelete(message: Message, text: string, ttlMs: number): Promise<void> {
+/** Temps laissé à l'auteur d'un message refusé pour lire la raison et copier son texte. */
+const REJECTED_TTL_MS = 60_000;
+
+/**
+ * Répond, laisse lire, puis efface la question ET la réponse ensemble : effacé
+ * tout de suite, un long avis refusé pour sa mise en forme serait perdu.
+ */
+async function explainAndDelete(message: Message, text: string): Promise<void> {
   try {
-    const reply = await message.reply({ content: text });
-    setTimeout(() => void reply.delete().catch(() => {}), ttlMs);
-    await message.delete().catch(() => {});
+    const reply = await message.reply({
+      content: `${text}\n-# Both messages disappear in 1 minute: copy your text if you want to keep it.`,
+    });
+    setTimeout(() => {
+      void reply.delete().catch(() => {});
+      void message.delete().catch(() => {});
+    }, REJECTED_TTL_MS);
   } catch {
     /* le message a pu disparaître entre-temps */
   }
@@ -153,7 +163,7 @@ export function attachReviewListeners(client: Client, store: Store): void {
     // Garde-fous de dépôt (âge de compte, rôles) — les mêmes que le resync.
     const gate = reviewGate(message.author.createdTimestamp, roles, Date.now(), config.reviews);
     if (!gate.allowed) {
-      await explainAndDelete(message, `❌ ${gate.reason}`, 10_000);
+      await explainAndDelete(message, `❌ ${gate.reason}`);
       return;
     }
 
@@ -166,7 +176,7 @@ export function attachReviewListeners(client: Client, store: Store): void {
       return;
     }
     const explain = REJECTION_MESSAGES[rejection];
-    if (explain) await explainAndDelete(message, explain, 15_000);
+    if (explain) await explainAndDelete(message, explain);
   };
   client.on(Events.MessageCreate, (message) => {
     void onMessage(message).catch((e) => logger.error('listener messageCreate en erreur', e));
