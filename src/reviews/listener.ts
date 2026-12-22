@@ -4,7 +4,8 @@
  * Cycle de vie d'une review :
  *   message dans un thread du forum  → parse X/5 → store + réactions ✅👍👎 ;
  *   message édité                    → nouvelle note/texte, ou retirée si
- *                                      elle n'est plus au format ;
+ *                                      elle n'est plus au format (l'auteur
+ *                                      en est prévenu sous son message) ;
  *   réaction 👍/👎 (hors bot)        → ±1 sur le score ;
  *   réactions vidées (modération)    → score recalculé depuis Discord ;
  *   message supprimé, ou purgé       → review supprimée ;
@@ -54,7 +55,7 @@ const REJECTION_MESSAGES: Record<ReviewRejection, string | null> = {
   unknown_thread: null, // pas un thread de review — silence
 };
 
-/** Temps laissé à l'auteur d'un message refusé pour lire la raison et copier son texte. */
+/** Temps laissé à l'auteur pour lire la réponse du bot (et copier son texte, s'il est refusé). */
 const REJECTED_TTL_MS = 60_000;
 
 /**
@@ -70,6 +71,24 @@ async function explainAndDelete(message: Message, text: string): Promise<void> {
       void reply.delete().catch(() => {});
       void message.delete().catch(() => {});
     }, REJECTED_TTL_MS);
+  } catch {
+    /* le message a pu disparaître entre-temps */
+  }
+}
+
+/**
+ * Prévient l'auteur que sa review modifiée est sortie du site. Son message reste ;
+ * remis au format, le rattrapage quotidien le reprend (cf. resync.ts).
+ */
+async function explainRemoval(message: Message): Promise<void> {
+  try {
+    const reply = await message.reply({
+      content:
+        '⚠️ Your edited review no longer matches the format, so it was removed from the site. ' +
+        'Edit it again and it will be back within a day, or delete it and post a new one:\n' +
+        '```\nX/5\nYour review text here (at least 3 characters)\n```',
+    });
+    setTimeout(() => void reply.delete().catch(() => {}), REJECTED_TTL_MS);
   } catch {
     /* le message a pu disparaître entre-temps */
   }
@@ -184,19 +203,19 @@ export function attachReviewListeners(client: Client, store: Store): void {
 
   // Un message édité : la review suit (note, texte) ou sort de l'index si elle
   // n'est plus au format. Un message qui n'est pas une review ne change rien.
+  const onEdit = (message: Message): void => {
+    const { maxTextLength } = config.reviews;
+    const outcome = applyEdit(store, message.id, message.content, maxTextLength);
+    if (outcome === 'not_a_review') return;
+    const what = outcome === 'updated' ? 'modifiée' : 'retirée (plus au format après édition)';
+    logger.info(`review ${what}`, { messageId: message.id });
+    if (outcome === 'removed') void explainRemoval(message);
+  };
   client.on(Events.MessageUpdate, (oldMessage, newMessage) => {
     if (newMessage.partial || newMessage.author?.bot !== false || newMessage.content == null)
       return;
     if (!oldMessage.partial && oldMessage.content === newMessage.content) return; // aperçu de lien…
-    const outcome = applyEdit(
-      store,
-      newMessage.id,
-      newMessage.content,
-      config.reviews.maxTextLength,
-    );
-    if (outcome === 'not_a_review') return;
-    const what = outcome === 'updated' ? 'modifiée' : 'retirée (plus au format après édition)';
-    logger.info(`review ${what}`, { messageId: newMessage.id });
+    onEdit(newMessage);
   });
 
   /**
@@ -215,7 +234,7 @@ export function attachReviewListeners(client: Client, store: Store): void {
       return;
     }
     if (t === 'MESSAGE_UPDATE') {
-      applyEdit(store, message.id, message.content, config.reviews.maxTextLength);
+      onEdit(message);
     }
     rescoreFromReactions(store, message.id, message.reactions.cache);
   };

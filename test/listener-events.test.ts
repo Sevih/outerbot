@@ -211,3 +211,42 @@ describe('message refusé', () => {
     }
   });
 });
+
+describe('review modifiée qui n’est plus au format', () => {
+  it.each([
+    ['fil en cache', true],
+    ['fil hors cache', false],
+  ])('%s : retirée, auteur prévenu, seule la réponse est effacée', async (_, cached) => {
+    if (cached) await client.channels.fetch('60');
+    indexReview();
+    vi.useFakeTimers();
+    try {
+      const reply = { ...rest('raison'), id: '1500000000000000001' };
+      const post = vi.spyOn(client.rest, 'post').mockResolvedValue(reply);
+      const del = vi.spyOn(client.rest, 'delete').mockResolvedValue(undefined);
+      message = rest('Je change d’avis.');
+      gateway('MESSAGE_UPDATE', { ...message });
+      gateway('MESSAGE_UPDATE', { ...message });
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect(store.countReviews()).toBe(0);
+      expect(post).toHaveBeenCalledOnce();
+      expect(JSON.stringify(post.mock.calls[0])).toContain('no longer matches the format');
+      expect(del).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(del.mock.calls.map(([route]) => route.split('/').at(-1))).toEqual([reply.id]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('review encore au format, ou message ordinaire : aucune réponse', async () => {
+    await client.channels.fetch('60');
+    const post = vi.spyOn(client.rest, 'post').mockResolvedValue(rest(''));
+    gateway('MESSAGE_UPDATE', { ...rest('bavardage') });
+    indexReview();
+    gateway('MESSAGE_UPDATE', { ...rest('2/5\nMoyen.') });
+    await settle();
+    expect(store.reviewsFor('1')[0]!.rating).toBe(2);
+    expect(post).not.toHaveBeenCalled();
+  });
+});
