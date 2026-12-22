@@ -302,6 +302,30 @@ export class Store {
   }
 
   /**
+   * Reviews d'un post telles que l'index les porte, la plus ancienne d'abord :
+   * ce que le resync garde quand Discord n'a pas rendu le fil en entier.
+   */
+  reviewsInThread(threadId: string): NewReview[] {
+    const rows = this.db
+      .prepare('SELECT * FROM reviews WHERE thread_id = ? ORDER BY created_at')
+      .all(threadId) as ReviewRow[];
+    return rows.map((r) => ({
+      messageId: r.message_id,
+      threadId: r.thread_id,
+      characterId: r.character_id,
+      slug: r.slug,
+      userId: r.user_id,
+      username: r.username,
+      displayName: r.display_name,
+      avatar: r.avatar,
+      rating: r.rating,
+      text: r.text,
+      score: r.score,
+      createdAt: r.created_at,
+    }));
+  }
+
+  /**
    * Remplacement ATOMIQUE de tout l'index reviews + threads (resync depuis
    * Discord) : tout ou rien — un resync interrompu ne laisse pas une base vide.
    */

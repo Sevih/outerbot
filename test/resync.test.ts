@@ -278,6 +278,41 @@ function forumClient(
   return { channels: { fetch: () => Promise.resolve(forum) } } as unknown as Client;
 }
 
+describe('resync : un fil mal lu ne fait perdre aucune review', () => {
+  it('lecture interrompue : l’index garde ses reviews, plus ce qui a été lu', async () => {
+    store.addReview(indexedReview('1', 'dahlia')); // m1, de u1 : jamais relue ici
+    // Première page pleine (100 messages), la seconde échoue.
+    const page = Array.from({ length: 100 }, (_, i) =>
+      i === 0
+        ? msg('n0', 'u2', '5/5\nNouvel avis.', '2026-07-05T00:00:00Z')
+        : msg(`n${i}`, `x${i}`, 'bavardage', '2026-07-04T00:00:00Z'),
+    );
+    const fetch = vi
+      .fn<() => Promise<unknown>>()
+      .mockResolvedValueOnce(new Collection(page.map((m) => [m.id, m])))
+      .mockRejectedValueOnce(new Error('Discord 503'));
+
+    const report = await resyncFromDiscord(
+      forumClient([{ id: 't1', name: 'Dahlia', fetch }]),
+      store,
+    );
+    expect(report.incomplete).toEqual(['Dahlia']);
+    expect(
+      store
+        .reviewsFor('1')
+        .map((r) => r.id)
+        .sort(),
+    ).toEqual(['m1', 'n0']);
+  });
+
+  it('lecture complète : une review effacée sur Discord sort bien de l’index', async () => {
+    store.addReview(indexedReview('1', 'dahlia'));
+    const report = await resyncFromDiscord(forumClient([{ id: 't1', name: 'Dahlia' }]), store);
+    expect(report.incomplete).toEqual([]);
+    expect(store.reviewsFor('1')).toEqual([]);
+  });
+});
+
 describe('resync : deux posts au nom d’un même perso', () => {
   it('garde le post connu de la base et signale l’autre', async () => {
     const client = forumClient([

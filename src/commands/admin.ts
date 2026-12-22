@@ -112,6 +112,9 @@ export const adminCommand: Command = {
             : '') +
           (report.unresolved.length
             ? `\n⚠ Threads non reliés (à /admin link ou renommer) : ${report.unresolved.join(', ')}`
+            : '') +
+          (report.incomplete.length
+            ? `\n⚠ Lecture incomplète, anciennes reviews gardées (relancer) : ${report.incomplete.join(', ')}`
             : ''),
       );
       return;
