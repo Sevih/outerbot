@@ -50,6 +50,21 @@ export const findCoupon = (list: LiveCoupon[], typed: string): LiveCoupon | unde
   return list.find((c) => c.code === code);
 };
 
+/**
+ * Ce que /coupon promet après un enregistrement. `known` : code déjà annoncé
+ * (retiré puis remis, par exemple), que la boucle ne reposte jamais ; un code
+ * dont la date de fin est passée n'est plus servi par le site.
+ */
+export function announcementNote(
+  coupon: { start: string; end: string },
+  { known, today, channelId }: { known: boolean; today: string; channelId: string },
+): string {
+  if (known) return ' Already announced before: no new announcement.';
+  if (coupon.end < today) return ' Already expired: no announcement.';
+  if (coupon.start > today) return ` Announcement on ${coupon.start}.`;
+  return ` Announcement going to <#${channelId}> within a minute.`;
+}
+
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 /** `YYYY-MM-DD` ET date réelle (pas de 2026-02-30). */

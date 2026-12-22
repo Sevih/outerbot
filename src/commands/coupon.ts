@@ -35,6 +35,7 @@ import { couponEmbed } from '../announce/core.js';
 import { runAnnouncements } from '../announce/announcer.js';
 import { couponApi, type CouponOp, type RawCoupon } from '../coupons/client.js';
 import {
+  announcementNote,
   canManageCoupons,
   codeChoices,
   dateChoices,
@@ -254,11 +255,13 @@ async function execute(interaction: ChatInputCommandInteraction, { store }: Comm
   const announces =
     Boolean(config.announce.channelId) &&
     (op.action === 'add' || (op.action === 'edit' && preview.code !== op.code));
-  const announced = !announces
-    ? ''
-    : upcoming
-      ? ` Announcement on ${preview.start}.`
-      : ` Announcement going to <#${config.announce.channelId}> within a minute.`;
+  const announced = announces
+    ? announcementNote(preview, {
+        known: store.announcedKeys('coupon').has(preview.code),
+        today: todayUtc(),
+        channelId: config.announce.channelId,
+      })
+    : '';
   await interaction.editReply({
     content: `✅ ${op.action === 'remove' ? 'Removed' : 'Saved'} — live on the site.${announced}`,
     ...(op.action === 'remove' ? { embeds: [] } : {}),

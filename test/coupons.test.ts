@@ -4,6 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
+  announcementNote,
   canManageCoupons,
   codeChoices,
   dateChoices,
@@ -24,6 +25,20 @@ const live = (over: Partial<LiveCoupon> = {}): LiveCoupon => ({
   end: '2026-10-31',
   rewards: [{ id: 'SYS_ASSET_GOLD', name: 'Gold', qty: '1000000' }],
   ...over,
+});
+
+describe('annonce promise après /coupon', () => {
+  const note = (over: { start?: string; end?: string }, known = false) =>
+    announcementNote(
+      { start: '2026-12-01', end: '2026-12-31', ...over },
+      { known, today: '2026-12-22', channelId: '42' },
+    );
+  it('ne promet que ce que la boucle postera', () => {
+    expect(note({})).toContain('<#42> within a minute');
+    expect(note({ start: '2026-12-25' })).toContain('on 2026-12-25');
+    expect(note({ end: '2026-12-21' })).toContain('no announcement');
+    expect(note({}, true)).toContain('no new announcement');
+  });
 });
 
 describe('droits', () => {
