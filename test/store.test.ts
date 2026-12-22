@@ -166,20 +166,39 @@ describe('Store', () => {
     expect(store.hasReview('2000009', 'u1')).toBe(true);
   });
 
-  it('refreshSlugs : deux persos échangent leur slug ; tout ou rien si un slug est tenu', () => {
+  it('refreshSlugs : deux persos échangent leur slug', () => {
     const db = new Store(openDb(':memory:'));
     db.registerThread('a', '1', 'x');
     db.registerThread('b', '2', 'y');
-    db.refreshSlugs([
+    const swapped = [
       { id: '1', slug: 'y' },
       { id: '2', slug: 'x' },
-    ]);
+    ];
+    expect(db.refreshSlugs(swapped)).toEqual([]);
     expect(db.characterForThread('a')?.slug).toBe('y');
     expect(db.characterForThread('b')?.slug).toBe('x');
+  });
 
-    db.registerThread('c', null, 'z'); // sans id : la liste ne le couvre pas
-    expect(() => db.refreshSlugs([{ id: '1', slug: 'z' }])).toThrow();
-    expect(db.characterForThread('a')?.slug).toBe('y');
+  it('refreshSlugs : un renommage bloqué est rendu et n’arrête pas les autres', () => {
+    const db = new Store(openDb(':memory:'));
+    db.registerThread('a', '1', 'x');
+    db.registerThread('b', '2', 'y');
+    db.registerThread('c', '3', 'w');
+    db.registerThread('z', null, 'z'); // sans id : la liste ne le couvre pas
+    const list = [
+      { id: '1', slug: 'z' }, // bloqué par le post sans id
+      { id: '2', slug: 'x' }, // bloqué à son tour : 1 garde « x »
+      { id: '3', slug: 'neuf' },
+    ];
+    const blocked = [
+      { id: '1', from: 'x', to: 'z' },
+      { id: '2', from: 'y', to: 'x' },
+    ];
+    expect(db.blockedRenames(list)).toEqual(expect.arrayContaining(blocked));
+    expect(db.refreshSlugs(list)).toHaveLength(2);
+    expect(db.characterForThread('a')?.slug).toBe('x');
+    expect(db.characterForThread('b')?.slug).toBe('y');
+    expect(db.characterForThread('c')?.slug).toBe('neuf');
   });
 
   it('builds curés : set/get/remove (ex-threads.json)', () => {

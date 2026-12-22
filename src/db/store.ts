@@ -144,15 +144,53 @@ export class Store {
   }
 
   /**
-   * Réécrit le slug courant sur les lignes d'un perso renommé, dans les trois
+   * Persos renommés dont le nouveau slug est tenu par une ligne qui ne le
+   * lâchera pas : sans id, d'un perso que le site ne sert plus, ou d'un perso
+   * lui-même bloqué. Rend le slug voulu et celui qui reste écrit.
+   */
+  blockedRenames(
+    characters: readonly { id: string; slug: string }[],
+  ): { id: string; from: string; to: string }[] {
+    const rows = this.db
+      .prepare(
+        `SELECT character_id AS id, slug FROM threads
+         UNION SELECT character_id, slug FROM reviews
+         UNION SELECT character_id, slug FROM build_threads`,
+      )
+      .all() as { id: string | null; slug: string }[];
+    const target = new Map(characters.map((c) => [c.id, c.slug]));
+    const blocked = new Map<string, { id: string; from: string; to: string }>();
+    // Un perso bloqué garde son slug, ce qui peut en bloquer un autre : on
+    // repasse tant que la liste grandit.
+    for (let before = -1; before !== blocked.size;) {
+      before = blocked.size;
+      const held = new Set(
+        rows
+          .filter((r) => r.id === null || !target.has(r.id) || blocked.has(r.id))
+          .map((r) => r.slug),
+      );
+      for (const { id, slug } of rows) {
+        const to = id === null ? undefined : target.get(id);
+        if (id === null || to === undefined || to === slug || blocked.has(id)) continue;
+        if (held.has(to)) blocked.set(id, { id, from: slug, to });
+      }
+    }
+    return [...blocked.values()];
+  }
+
+  /**
+   * Réécrit le slug courant sur les lignes des persos renommés, dans les trois
    * tables, en une transaction : un slug libéré redevient libre pour le perso
    * qui le reprend. Passe par un slug d'attente (`~id`), pour que deux persos
-   * puissent échanger le leur. Lève si un slug voulu est tenu par une ligne que
-   * la liste ne couvre pas (sans id, ou d'un perso que le site ne sert plus) :
-   * rien n'est alors changé.
+   * puissent échanger le leur. Un renommage bloqué est laissé de côté et rendu ;
+   * les autres se font.
    */
-  refreshSlugs(characters: readonly { id: string; slug: string }[]): void {
-    this.db.transaction(() => {
+  refreshSlugs(
+    characters: readonly { id: string; slug: string }[],
+  ): { id: string; from: string; to: string }[] {
+    return this.db.transaction(() => {
+      const blocked = this.blockedRenames(characters);
+      const skip = new Set(blocked.map((b) => b.id));
       for (const table of ['threads', 'reviews', 'build_threads']) {
         const park = this.db.prepare(
           `UPDATE ${table} SET slug = '~' || character_id WHERE character_id = ? AND slug <> ?`,
@@ -160,9 +198,12 @@ export class Store {
         const settle = this.db.prepare(
           `UPDATE ${table} SET slug = ? WHERE character_id = ? AND slug <> ?`,
         );
-        const renamed = characters.filter((c) => park.run(c.id, c.slug).changes > 0);
+        const renamed = characters.filter(
+          (c) => !skip.has(c.id) && park.run(c.id, c.slug).changes > 0,
+        );
         for (const c of renamed) settle.run(c.slug, c.id, c.slug);
       }
+      return blocked;
     })();
   }
 

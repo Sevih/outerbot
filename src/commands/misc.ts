@@ -33,6 +33,7 @@ export const statusCommand: Command = {
     const characters = await wiki.getCharacters().catch(() => []);
     const missing = characters.filter((c) => !known.has(c.id)).map((c) => c.name);
     const unresolved = store.unresolvedSlugs();
+    const blocked = store.blockedRenames(characters).map((b) => `${b.from} → ${b.to}`);
 
     const lines = [
       `Reviews: **${store.countReviews()}** across **${store.countThreads()}** threads`,
@@ -51,6 +52,11 @@ export const statusCommand: Command = {
     if (unresolved.length) {
       lines.push(
         `⚠ Slugs without a character id: ${unresolved.slice(0, 15).join(', ')}${unresolved.length > 15 ? '…' : ''}`,
+      );
+    }
+    if (blocked.length) {
+      lines.push(
+        `⚠ Renames blocked (slug already in use): ${blocked.slice(0, 15).join(', ')}${blocked.length > 15 ? '…' : ''}`,
       );
     }
     await interaction.reply({ content: lines.join('\n'), flags: MessageFlags.Ephemeral });

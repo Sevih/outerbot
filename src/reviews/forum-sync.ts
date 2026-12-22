@@ -76,7 +76,10 @@ export function fillCharacterIds(store: Store, characters: readonly WikiCharacte
   }
   // Perso renommé : son ancien slug doit être libre avant qu'un autre le reprenne.
   try {
-    store.refreshSlugs(characters);
+    const blocked = store.refreshSlugs(characters);
+    if (blocked.length) {
+      logger.warn(`index : ${blocked.length} renommage(s) bloqué(s), slug déjà tenu`, { blocked });
+    }
   } catch (e) {
     logger.warn('index : slugs renommés non réécrits', e);
   }
