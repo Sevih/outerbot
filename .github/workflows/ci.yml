@@ -61,6 +61,20 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # L'image doit démarrer AVANT d'être publiée : `:latest` est ce que le
+      # VPS tire. Construite et chargée ici sans push, essayée, puis publiée
+      # par l'étape suivante, qui reprend les couches déjà construites.
+      - name: Build de l'image d'essai
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          tags: outerbot:smoke
+          cache-from: type=gha
+
+      - name: L'image démarre
+        run: docker run --rm -i outerbot:smoke node --input-type=module - < .github/smoke.mjs
+
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
