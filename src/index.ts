@@ -8,14 +8,14 @@
  *      forum-sync, et se retente tant qu'il échoue.
  * Arrêt propre sur SIGTERM/SIGINT (Docker stop).
  */
-import { Client, Events, GatewayIntentBits, MessageFlags, Partials } from 'discord.js';
+import { Client, Events, GatewayIntentBits, MessageFlags } from 'discord.js';
 import { config } from './config.js';
 import { openDb } from './db/db.js';
 import { Store } from './db/store.js';
 import { logger } from './lib/logger.js';
 import { consume } from './lib/rate-limiter.js';
 import { commandsByName } from './commands/index.js';
-import { attachReviewListeners } from './reviews/listener.js';
+import { REVIEW_PARTIALS, attachReviewListeners } from './reviews/listener.js';
 import { startForumSyncLoop } from './reviews/forum-sync.js';
 import { startAnnounceLoop } from './announce/announcer.js';
 import { resyncFromDiscord } from './reviews/resync.js';
@@ -32,9 +32,7 @@ const client = new Client({
     GatewayIntentBits.MessageContent,
     GatewayIntentBits.GuildMessageReactions,
   ],
-  // Les réactions arrivent sur des messages non cachés (vieux threads) :
-  // sans les partials, ces events seraient silencieusement perdus.
-  partials: [Partials.Message, Partials.Reaction, Partials.Channel],
+  partials: REVIEW_PARTIALS,
 });
 
 attachReviewListeners(client, store);

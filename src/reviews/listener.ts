@@ -10,6 +10,11 @@
  *   message supprimé, ou purgé       → review supprimée ;
  *   post supprimé                    → le post et ses reviews sortent de
  *                                      l'index (le forum-sync le recréera).
+ * Les suppressions se lisent sur l'événement brut, par id : discord.js ne dit
+ * rien d'un fil absent de son cache (archivé avant le démarrage, ou depuis plus
+ * de quatre heures). Pour la même raison, tout autre événement d'un tel fil fait
+ * relire son message sur Discord.
+ *
  * Un message invalide est expliqué puis effacé (le thread reste propre) ; un
  * thread inconnu du mapping est ignoré en silence.
  */
@@ -17,18 +22,29 @@ import type {
   Client,
   Message,
   MessageReaction,
-  PartialMessage,
   PartialMessageReaction,
   PartialUser,
   User,
 } from 'discord.js';
-import { Events } from 'discord.js';
+import { Events, Partials } from 'discord.js';
 import { config } from '../config.js';
 import { logger } from '../lib/logger.js';
 import type { Store } from '../db/store.js';
 import { parseReview, reviewGate, sanitizeReviewText, type ReviewRejection } from './core.js';
 import { applyEdit, rescoreFromReactions } from './index-events.js';
 import { noteThreadActivity } from './thread-activity.js';
+
+/**
+ * Objets incomplets que le client doit accepter : les réactions arrivent sur des
+ * messages non cachés, et le retrait d'un vote ne dit de son auteur que l'id.
+ * Sans eux, discord.js n'émet pas ces événements.
+ */
+export const REVIEW_PARTIALS = [
+  Partials.Message,
+  Partials.Reaction,
+  Partials.Channel,
+  Partials.User,
+];
 
 const REJECTION_MESSAGES: Record<ReviewRejection, string | null> = {
   duplicate: '⚠️ You already have a review for this character. Delete your previous one first.',
@@ -97,7 +113,14 @@ export function tryAddReview(store: Store, message: Message): ReviewRejection | 
 /** Un événement du gateway tel que Discord l'envoie : les seuls champs lus ici. */
 export interface RawPacket {
   t: string | null;
-  d?: { id?: string; channel_id?: string; user_id?: string } | null;
+  d?: {
+    id?: string;
+    ids?: string[];
+    channel_id?: string;
+    message_id?: string;
+    user_id?: string;
+    member?: { roles?: string[] };
+  } | null;
 }
 
 /** Le fil dont un événement brut change les reviews, sinon undefined. */
@@ -114,29 +137,21 @@ export function attachReviewListeners(client: Client, store: Store): void {
   const inForum = (parentId: string | null | undefined): boolean =>
     parentId === config.reviews.forumChannelId;
 
-  // Tout événement brut d'un fil, avant que discord.js ne le traite : un resync
-  // en cours relira ce fil. Les réactions du bot (son amorce) ne comptent pas.
-  client.on(Events.Raw, (packet: RawPacket) => {
-    const threadId = touchedThread(packet, client.user?.id);
-    if (threadId) noteThreadActivity(threadId);
-  });
-
   // Rejoindre les nouveaux posts (nécessaire pour recevoir leurs messages).
   client.on(Events.ThreadCreate, (thread) => {
     if (inForum(thread.parentId) && !thread.joined) void thread.join().catch(() => {});
   });
 
-  const onMessage = async (message: Message): Promise<void> => {
+  /** `roles` : ceux de l'événement, quand le message a été relu sans son membre. */
+  const onMessage = async (
+    message: Message,
+    roles = message.member ? [...message.member.roles.cache.keys()] : null,
+  ): Promise<void> => {
     if (message.author.bot) return;
     if (!inForum(message.channel.isThread() ? message.channel.parentId : null)) return;
 
     // Garde-fous de dépôt (âge de compte, rôles) — les mêmes que le resync.
-    const gate = reviewGate(
-      message.author.createdTimestamp,
-      message.member ? [...message.member.roles.cache.keys()] : null,
-      Date.now(),
-      config.reviews,
-    );
+    const gate = reviewGate(message.author.createdTimestamp, roles, Date.now(), config.reviews);
     if (!gate.allowed) {
       await explainAndDelete(message, `❌ ${gate.reason}`, 10_000);
       return;
@@ -174,22 +189,45 @@ export function attachReviewListeners(client: Client, store: Store): void {
     logger.info(`review ${what}`, { messageId: newMessage.id });
   });
 
-  // Suppression par clé : pas besoin de savoir de quel salon vient le message
-  // (un fil hors cache n'a pas toujours son parent).
-  client.on(Events.MessageDelete, (message: Message | PartialMessage) => {
-    if (store.removeReviewByMessage(message.id)) {
-      logger.info('review supprimée (message effacé)', { messageId: message.id });
+  /**
+   * Événement d'un post de l'index absent du cache : discord.js ne l'émet pas,
+   * ou incomplet. Le message se relit sur Discord, ce qui remet aussi le fil en
+   * cache, puis suit le chemin du direct ; le score est relu, pas ajouté.
+   */
+  const onUncached = async ({ t, d }: RawPacket, threadId: string): Promise<void> => {
+    const messageId = d?.message_id ?? d?.id;
+    if (!messageId) return;
+    const thread = await client.channels.fetch(threadId);
+    if (!thread?.isThread() || !inForum(thread.parentId)) return;
+    const message = await thread.messages.fetch({ message: messageId, force: true });
+    if (t === 'MESSAGE_CREATE') {
+      await onMessage(message, d?.member?.roles ?? null);
+      return;
     }
-  });
+    if (t === 'MESSAGE_UPDATE') {
+      applyEdit(store, message.id, message.content, config.reviews.maxTextLength);
+    }
+    rescoreFromReactions(store, message.id, message.reactions.cache);
+  };
 
-  client.on(Events.MessageBulkDelete, (messages) => {
-    const n = store.removeReviewsByMessages(messages.keys());
-    if (n > 0) logger.info('reviews supprimées (purge)', { count: n });
-  });
+  // L'événement brut passe avant le traitement de discord.js, fil en cache ou non.
+  client.on(Events.Raw, (packet: RawPacket) => {
+    const threadId = touchedThread(packet, client.user?.id);
+    if (!threadId) return;
+    noteThreadActivity(threadId); // un resync en cours relira ce fil
 
-  client.on(Events.ThreadDelete, (thread) => {
-    if (store.removeThread(thread.id)) {
-      logger.info('post supprimé — retiré de l’index avec ses reviews', { threadId: thread.id });
+    const { t, d } = packet;
+    if (t === 'THREAD_DELETE') {
+      if (store.removeThread(threadId)) {
+        logger.info('post supprimé — retiré de l’index avec ses reviews', { threadId });
+      }
+    } else if (t === 'MESSAGE_DELETE' || t === 'MESSAGE_DELETE_BULK') {
+      const n = store.removeReviewsByMessages(d?.ids ?? (d?.id ? [d.id] : []));
+      if (n > 0) logger.info('review(s) supprimée(s)', { threadId, count: n });
+    } else if (!client.channels.cache.has(threadId) && store.threadOf(threadId)) {
+      void onUncached(packet, threadId).catch((e) =>
+        logger.warn('événement d’un fil hors cache non traité', e),
+      );
     }
   });
 
