@@ -15,7 +15,9 @@
  * Écriture ATOMIQUE en fin de scan (`store.replaceAll`) : un resync interrompu
  * ne laisse jamais une base à moitié vide. Le forum-sync attend la fin du
  * resync (verrou partagé, cf. index-lock.ts) : un post qu'il créerait pendant
- * le scan serait effacé par cette réécriture.
+ * le scan serait effacé par cette réécriture. Le listener, lui, continue : les
+ * fils où il s'est passé quelque chose pendant le scan sont relus avant
+ * l'écriture (cf. thread-activity.ts).
  *
  * Même index que le direct : un membre garde sa PLUS ANCIENNE review au format
  * (le direct garde la première et efface les suivantes), et le score ne compte
@@ -37,6 +39,10 @@ import { wiki } from '../wiki/client.js';
 import { fillCharacterIds } from './forum-sync.js';
 import { parseReview, reviewGate, sanitizeReviewText, scoreFromReactions } from './core.js';
 import { withIndexLock } from './index-lock.js';
+import { withThreadActivity } from './thread-activity.js';
+
+/** Relectures des fils touchés pendant le scan, avant de s'en remettre à l'index. */
+const MAX_REREADS = 5;
 
 export interface ResyncReport {
   threads: number;
@@ -67,6 +73,31 @@ async function fetchAllThreads(forum: ForumChannel): Promise<AnyThreadChannel[]>
     if (!page.hasMore) break;
   }
   return [...out.values()];
+}
+
+const isUnknownChannel = (e: unknown): boolean =>
+  e instanceof DiscordAPIError && e.code === RESTJSONErrorCodes.UnknownChannel;
+
+/**
+ * Posts de l'index que la liste du forum n'a pas rendus. Un fil désarchivé entre
+ * la lecture des actifs et celle des archivés n'est dans aucune des deux : on le
+ * demande par son id, et seul « salon inconnu » vaut suppression.
+ */
+async function fetchUnlisted(
+  client: Client,
+  forum: ForumChannel,
+  threadIds: string[],
+): Promise<AnyThreadChannel[]> {
+  const out: AnyThreadChannel[] = [];
+  for (const id of threadIds) {
+    try {
+      const channel = await client.channels.fetch(id, { force: true });
+      if (channel?.isThread() && channel.parentId === forum.id) out.push(channel);
+    } catch (e) {
+      if (!isUnknownChannel(e)) throw e;
+    }
+  }
+  return out;
 }
 
 /** Tous les messages d'un thread (pagination par `before` — pas de limite 100). */
@@ -105,14 +136,16 @@ function memberRolesResolver(forum: ForumChannel) {
   };
 }
 
+type ScanState = 'complete' | 'incomplete' | 'gone';
+
 /**
  * La plus ancienne review au format de chaque membre dans un fil. Discord rend
  * les messages du plus récent au plus ancien : on compare les dates. Un scan
- * interrompu rend ce qu'il a déjà lu, avec `complete: false`.
+ * interrompu rend ce qu'il a déjà lu, `incomplete` ; un fil supprimé, `gone`.
  */
 async function firstReviewByUser(thread: AnyThreadChannel): Promise<{
   first: Map<string, { message: Message; rating: number; text: string }>;
-  complete: boolean;
+  state: ScanState;
 }> {
   const first = new Map<string, { message: Message; rating: number; text: string }>();
   try {
@@ -128,17 +161,33 @@ async function firstReviewByUser(thread: AnyThreadChannel): Promise<{
       }
     }
   } catch (e) {
+    if (isUnknownChannel(e)) return { first, state: 'gone' };
     logger.warn(`resync : scan du thread « ${thread.name} » incomplet`, e);
-    return { first, complete: false };
+    return { first, state: 'incomplete' };
   }
-  return { first, complete: true };
+  return { first, state: 'complete' };
+}
+
+/** Un post à indexer, et ce que sa dernière lecture a donné. */
+interface Post {
+  thread: AnyThreadChannel;
+  characterId: string | null;
+  slug: string;
+  state: ScanState;
+  found: NewReview[];
+  /** Messages au format écartés par `reviewGate`. */
+  refused: number;
 }
 
 export function resyncFromDiscord(client: Client, store: Store): Promise<ResyncReport> {
-  return withIndexLock(() => rebuildIndex(client, store));
+  return withIndexLock(() => withThreadActivity((touched) => rebuildIndex(client, store, touched)));
 }
 
-async function rebuildIndex(client: Client, store: Store): Promise<ResyncReport> {
+async function rebuildIndex(
+  client: Client,
+  store: Store,
+  touched: Set<string>,
+): Promise<ResyncReport> {
   const forum = (await client.channels.fetch(config.reviews.forumChannelId)) as ForumChannel;
   if (forum?.type !== ChannelType.GuildForum) {
     throw new Error(`resync : ${config.reviews.forumChannelId} n'est pas un forum`);
@@ -152,10 +201,8 @@ async function rebuildIndex(client: Client, store: Store): Promise<ResyncReport>
   const slugById = new Map(characters.map((c) => [c.id, c.slug]));
   const knownByThread = new Map(store.allThreads().map((t) => [t.threadId, t]));
 
-  const threads: { threadId: string; characterId: string | null; slug: string }[] = [];
-  const reviews: NewReview[] = [];
+  const posts: Post[] = [];
   const unresolved: string[] = [];
-  let refused = 0;
   const memberRoles = memberRolesResolver(forum);
   // Sans rôle requis, inutile d'interroger le serveur pour chaque auteur.
   const needRoles = config.reviews.allowedRoleIds.length > 0;
@@ -164,7 +211,10 @@ async function rebuildIndex(client: Client, store: Store): Promise<ResyncReport>
   // Un seul post par perso, et par slug (index uniques) : les posts connus de la
   // base passent d'abord, puis les plus anciens. Un second post au nom d'un perso
   // déjà pris est signalé ; l'écrire ferait échouer tout le resync.
-  const scanned = (await fetchAllThreads(forum)).sort(
+  const listed = await fetchAllThreads(forum);
+  const listedIds = new Set(listed.map((t) => t.id));
+  const unlisted = [...knownByThread.keys()].filter((id) => !listedIds.has(id));
+  const scanned = [...listed, ...(await fetchUnlisted(client, forum, unlisted))].sort(
     (a, b) =>
       Number(knownByThread.has(b.id)) - Number(knownByThread.has(a.id)) ||
       a.id.length - b.id.length ||
@@ -172,7 +222,51 @@ async function rebuildIndex(client: Client, store: Store): Promise<ResyncReport>
   );
   const takenIds = new Set<string>();
   const takenSlugs = new Set<string>();
-  const incomplete: string[] = [];
+
+  /** Lit un fil et range le résultat dans son post. */
+  const scan = async (post: Post): Promise<void> => {
+    const { thread, characterId, slug } = post;
+    // Oublié AVANT la lecture : ce qui arrive pendant la fera refaire.
+    touched.delete(thread.id);
+    const { first, state } = await firstReviewByUser(thread);
+    Object.assign(post, { state, found: [], refused: 0 });
+    if (state === 'gone') return;
+    try {
+      for (const { message, rating, text } of first.values()) {
+        // Même garde-fou que le dépôt en direct (listener).
+        const gate = reviewGate(
+          message.author.createdTimestamp,
+          needRoles ? await memberRoles(message) : null,
+          now,
+          config.reviews,
+        );
+        if (!gate.allowed) {
+          post.refused++;
+          continue;
+        }
+        post.found.push({
+          messageId: message.id,
+          threadId: thread.id,
+          characterId,
+          slug,
+          userId: message.author.id,
+          username: message.author.username,
+          displayName: message.member?.displayName ?? message.author.displayName,
+          avatar: message.author.avatar,
+          rating,
+          text,
+          score: scoreFromReactions(
+            message.reactions.cache.get('👍'),
+            message.reactions.cache.get('👎'),
+          ),
+          createdAt: message.createdAt.toISOString(),
+        });
+      }
+    } catch (e) {
+      post.state = 'incomplete';
+      logger.warn(`resync : auteurs du thread « ${thread.name} » non vérifiés`, e);
+    }
+  };
 
   for (const thread of scanned) {
     const known = knownByThread.get(thread.id);
@@ -198,52 +292,41 @@ async function rebuildIndex(client: Client, store: Store): Promise<ResyncReport>
     }
     if (characterId !== null) takenIds.add(characterId);
     takenSlugs.add(slug);
-    threads.push({ threadId: thread.id, characterId, slug });
 
-    const scan = await firstReviewByUser(thread);
-    let complete = scan.complete;
-    const found: NewReview[] = [];
-    try {
-      for (const { message, rating, text } of scan.first.values()) {
-        // Même garde-fou que le dépôt en direct (listener).
-        const gate = reviewGate(
-          message.author.createdTimestamp,
-          needRoles ? await memberRoles(message) : null,
-          now,
-          config.reviews,
-        );
-        if (!gate.allowed) {
-          refused++;
-          continue;
-        }
-        found.push({
-          messageId: message.id,
-          threadId: thread.id,
-          characterId,
-          slug,
-          userId: message.author.id,
-          username: message.author.username,
-          displayName: message.member?.displayName ?? message.author.displayName,
-          avatar: message.author.avatar,
-          rating,
-          text,
-          score: scoreFromReactions(
-            message.reactions.cache.get('👍'),
-            message.reactions.cache.get('👎'),
-          ),
-          createdAt: message.createdAt.toISOString(),
-        });
-      }
-    } catch (e) {
-      complete = false;
-      logger.warn(`resync : auteurs du thread « ${thread.name} » non vérifiés`, e);
+    const post: Post = { thread, characterId, slug, state: 'incomplete', found: [], refused: 0 };
+    posts.push(post);
+    await scan(post);
+  }
+
+  // Ce que le listener a vu passer depuis la lecture d'un fil : on le relit.
+  for (let i = 0; i < MAX_REREADS; i++) {
+    const stale = posts.filter((p) => touched.has(p.thread.id));
+    if (stale.length === 0) break;
+    for (const post of stale) await scan(post);
+  }
+
+  // Plus aucune attente d'ici à l'écriture : rien ne peut s'intercaler.
+  const threads: { threadId: string; characterId: string | null; slug: string }[] = [];
+  const reviews: NewReview[] = [];
+  const incomplete: string[] = [];
+  let refused = 0;
+  for (const { thread, characterId, slug, state, found, refused: gated } of posts) {
+    const known = Boolean(store.threadOf(thread.id));
+    if (state === 'gone' || (knownByThread.has(thread.id) && !known)) continue; // supprimé
+    threads.push({ threadId: thread.id, characterId, slug });
+    refused += gated;
+    if (known && touched.has(thread.id)) {
+      // Encore touché après les relectures : la lecture est périmée, l'index suit
+      // le direct. Le prochain resync fera le reste.
+      reviews.push(...store.reviewsInThread(thread.id).map((r) => ({ ...r, characterId, slug })));
+      continue;
     }
-    if (complete) {
+    if (state === 'complete') {
       reviews.push(...found);
       continue;
     }
 
-    // Fil pas rendu en entier : ce que l'index savait passe d'abord (une review
+    // Fil pas rendu en entier : ce que l'index sait passe d'abord (une review
     // non lue n'est pas une review supprimée), complété par ce qui a été lu.
     incomplete.push(thread.name);
     const byUser = new Map<string, NewReview>();

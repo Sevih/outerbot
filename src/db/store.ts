@@ -227,6 +227,11 @@ export class Store {
 
   // ── Reviews ───────────────────────────────────────────────────────────────
 
+  /** Ce message est-il déjà une review de l'index ? */
+  hasMessage(messageId: string): boolean {
+    return Boolean(this.db.prepare('SELECT 1 FROM reviews WHERE message_id = ?').get(messageId));
+  }
+
   hasReview(characterId: string, userId: string): boolean {
     return Boolean(
       this.db

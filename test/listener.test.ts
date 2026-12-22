@@ -66,6 +66,12 @@ describe('tryAddReview', () => {
     expect(tryAddReview(store, message({ id: 'm2', channelId: 't1' }))).toBe('duplicate');
   });
 
+  it('message déjà indexé par un resync : accepté, pas pris pour un doublon', () => {
+    expect(tryAddReview(store, message({ channelId: 't1' }))).toBeNull();
+    expect(tryAddReview(store, message({ channelId: 't1' }))).toBeNull();
+    expect(store.countReviews()).toBe(1);
+  });
+
   it('thread absent de la base : ignoré', () => {
     expect(tryAddReview(store, message({ channelId: 't9' }))).toBe('unknown_thread');
     expect(store.countReviews()).toBe(0);

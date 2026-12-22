@@ -28,6 +28,7 @@ import { logger } from '../lib/logger.js';
 import type { Store } from '../db/store.js';
 import { parseReview, reviewGate, sanitizeReviewText, type ReviewRejection } from './core.js';
 import { applyEdit, rescoreFromReactions } from './index-events.js';
+import { noteThreadActivity } from './thread-activity.js';
 
 const REJECTION_MESSAGES: Record<ReviewRejection, string | null> = {
   duplicate: '⚠️ You already have a review for this character. Delete your previous one first.',
@@ -56,6 +57,9 @@ export function tryAddReview(store: Store, message: Message): ReviewRejection | 
   const thread = store.threadOf(message.channelId);
   if (!thread) return 'unknown_thread';
   const { characterId, slug } = thread;
+  // Le même message déjà indexé (un resync l'a lu avant que son événement
+  // n'arrive) : c'est sa review, pas un doublon à effacer.
+  if (store.hasMessage(message.id)) return null;
   const duplicate =
     characterId !== null
       ? store.hasReview(characterId, message.author.id)
@@ -90,10 +94,32 @@ export function tryAddReview(store: Store, message: Message): ReviewRejection | 
   return null;
 }
 
+/** Un événement du gateway tel que Discord l'envoie : les seuls champs lus ici. */
+export interface RawPacket {
+  t: string | null;
+  d?: { id?: string; channel_id?: string; user_id?: string } | null;
+}
+
+/** Le fil dont un événement brut change les reviews, sinon undefined. */
+function touchedThread({ t, d }: RawPacket, botId: string | undefined): string | undefined {
+  if (!t || !d) return undefined;
+  if (t === 'THREAD_DELETE') return d.id;
+  if (!t.startsWith('MESSAGE_')) return undefined;
+  if (d.user_id !== undefined && d.user_id === botId) return undefined;
+  return d.channel_id;
+}
+
 /** Branche tous les events du forum reviews sur le client. */
 export function attachReviewListeners(client: Client, store: Store): void {
   const inForum = (parentId: string | null | undefined): boolean =>
     parentId === config.reviews.forumChannelId;
+
+  // Tout événement brut d'un fil, avant que discord.js ne le traite : un resync
+  // en cours relira ce fil. Les réactions du bot (son amorce) ne comptent pas.
+  client.on(Events.Raw, (packet: RawPacket) => {
+    const threadId = touchedThread(packet, client.user?.id);
+    if (threadId) noteThreadActivity(threadId);
+  });
 
   // Rejoindre les nouveaux posts (nécessaire pour recevoir leurs messages).
   client.on(Events.ThreadCreate, (thread) => {

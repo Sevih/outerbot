@@ -4,7 +4,7 @@
  * et resync remplissent les ids d'abord : ni la migration v3 ni un renommage
  * ne créent de post en double.
  */
-import { ChannelType, Collection, type Client } from 'discord.js';
+import { ChannelType, Collection, DiscordAPIError, type Client } from 'discord.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.hoisted(() => {
@@ -29,6 +29,7 @@ import { Store } from '../src/db/store.js';
 import { resyncFromDiscord } from '../src/reviews/resync.js';
 import { syncForumPosts } from '../src/reviews/forum-sync.js';
 import { tryAddReview } from '../src/reviews/listener.js';
+import { noteThreadActivity } from '../src/reviews/thread-activity.js';
 import type { WikiCharacter } from '../src/wiki/client.js';
 
 const DAHLIA: WikiCharacter = {
@@ -267,6 +268,7 @@ function forumClient(
     messages: { fetch: fetch ?? (() => Promise.resolve(new Collection())) },
   }));
   const forum = {
+    id: 'forum',
     type: ChannelType.GuildForum,
     availableTags: [],
     threads: {
@@ -310,6 +312,124 @@ describe('resync : un fil mal lu ne fait perdre aucune review', () => {
     const report = await resyncFromDiscord(forumClient([{ id: 't1', name: 'Dahlia' }]), store);
     expect(report.incomplete).toEqual([]);
     expect(store.reviewsFor('1')).toEqual([]);
+  });
+});
+
+const page = (...messages: ReturnType<typeof msg>[]) =>
+  new Collection(messages.map((m) => [m.id, m]));
+const unknownChannel = () =>
+  new DiscordAPIError({ code: 10003, message: 'Unknown Channel' }, 10003, 404, 'GET', 'u', {});
+
+describe('resync : ce qui arrive pendant le scan n’est pas écrasé', () => {
+  const OLD = msg('m1', 'u1', '4/5\nAvis.', '2026-07-01T00:00:00Z');
+  const SNOW: WikiCharacter = { ...DAHLIA, id: '2', slug: 'snow', name: 'Snow' };
+
+  /** t1 est lu, puis `during` a lieu pendant la lecture de t2, puis t1 est relu. */
+  async function resyncWhile(during: () => void, reread: () => Promise<unknown>) {
+    getCharacters.mockResolvedValue([DAHLIA, SNOW]);
+    store.registerThread('t2', '2', 'snow');
+    store.addReview(indexedReview('1', 'dahlia'));
+    const first = vi.fn(reread).mockResolvedValueOnce(page(OLD));
+    const client = forumClient([
+      { id: 't1', name: 'Dahlia', fetch: first },
+      {
+        id: 't2',
+        name: 'Snow',
+        fetch: () => {
+          during();
+          return Promise.resolve(page());
+        },
+      },
+    ]);
+    const report = await resyncFromDiscord(client, store);
+    return { report, reads: first.mock.calls.length };
+  }
+
+  it('review postée, puis vote : le fil est relu', async () => {
+    const NEW = msg('m2', 'u2', '5/5\nNouveau.', '2026-07-02T00:00:00Z', [
+      ['👍', { count: 2, me: true }],
+    ]);
+    const { reads } = await resyncWhile(
+      () => noteThreadActivity('t1'),
+      () => Promise.resolve(page(NEW, OLD)),
+    );
+    expect(reads).toBe(2);
+    expect(store.reviewsFor('1').map((r) => [r.id, r.score])).toEqual([
+      ['m2', 1],
+      ['m1', 0],
+    ]);
+  });
+
+  it('post supprimé pendant le scan : il ne revient pas', async () => {
+    const { report } = await resyncWhile(
+      () => {
+        store.removeThread('t1');
+        noteThreadActivity('t1');
+      },
+      () => Promise.reject(unknownChannel()),
+    );
+    expect(report.threads).toBe(1);
+    expect(store.allThreads().map((t) => t.threadId)).toEqual(['t2']);
+    expect(store.countReviews()).toBe(0);
+  });
+
+  it('fil sans cesse touché : après cinq relectures, l’index en direct l’emporte', async () => {
+    const { reads } = await resyncWhile(
+      () => {
+        store.removeReviewByMessage('m1');
+        noteThreadActivity('t1');
+      },
+      () => {
+        noteThreadActivity('t1');
+        return Promise.resolve(page(OLD));
+      },
+    );
+    expect(reads).toBe(6);
+    expect(store.reviewsFor('1')).toEqual([]);
+  });
+});
+
+describe('resync : un post connu absent de la liste du forum', () => {
+  /** Forum sans aucun fil listé ; `byId` répond pour t1. */
+  const emptyForum = (byId: () => Promise<unknown>) => {
+    const listing = forumClient([]);
+    const fetch = (id: string) => (id === 't1' ? byId() : listing.channels.fetch(id));
+    return { channels: { fetch } } as unknown as Client;
+  };
+
+  it('encore là quand on le demande par son id : lu et gardé', async () => {
+    const thread = {
+      id: 't1',
+      name: 'Dahlia',
+      isThread: () => true,
+      parentId: 'forum',
+      messages: {
+        fetch: () => Promise.resolve(page(msg('m1', 'u1', '4/5\nAvis.', '2026-07-01T00:00:00Z'))),
+      },
+    };
+    await resyncFromDiscord(
+      emptyForum(() => Promise.resolve(thread)),
+      store,
+    );
+    expect(store.reviewsFor('1').map((r) => r.id)).toEqual(['m1']);
+  });
+
+  it('inconnu de Discord : il sort de l’index', async () => {
+    await resyncFromDiscord(
+      emptyForum(() => Promise.reject(unknownChannel())),
+      store,
+    );
+    expect(store.countThreads()).toBe(0);
+  });
+
+  it('Discord en panne : rien n’est écrit', async () => {
+    store.addReview(indexedReview('1', 'dahlia'));
+    const run = resyncFromDiscord(
+      emptyForum(() => Promise.reject(new Error('503'))),
+      store,
+    );
+    await expect(run).rejects.toThrow('503');
+    expect(store.countReviews()).toBe(1);
   });
 });
 
