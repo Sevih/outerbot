@@ -11,6 +11,7 @@
  * Premier passage par type (base neuve ou perdue) : tout ce qui est servi est
  * marqué vu SANS rien poster — sinon, tout l'historique partirait d'un coup.
  */
+import { DiscordAPIError } from 'discord.js';
 import type {
   APIActionRowComponent,
   APIButtonComponent,
@@ -98,7 +99,9 @@ let running = false;
 /**
  * Un passage. La lecture est indépendante par type (une route en erreur
  * n'empêche pas l'autre) ; un échec d'ENVOI arrête le passage — le salon est
- * commun, et tout est retenté au suivant.
+ * commun, et tout est retenté au suivant. Exception : un message que Discord
+ * refuse pour son contenu (HTTP 400) le serait à chaque fois et bloquerait toutes
+ * les annonces suivantes ; il est journalisé, marqué, et on passe au suivant.
  */
 export async function runAnnouncements(client: Client, store: Store): Promise<void> {
   if (running) return;
@@ -130,9 +133,14 @@ export async function runAnnouncements(client: Client, store: Store): Promise<vo
         channel ??= await announceChannel(client);
         // Marqué APRÈS l'envoi : un échec est retenté au passage suivant ; on
         // s'arrête au premier pour ne pas reposter dans le désordre.
-        await channel.send({ embeds: [item.embed], components: item.components ?? [] });
+        try {
+          await channel.send({ embeds: [item.embed], components: item.components ?? [] });
+          logger.info(`annonce ${source.kind} postée`, { key: item.key });
+        } catch (e) {
+          if (!(e instanceof DiscordAPIError && e.status === 400)) throw e;
+          logger.error(`annonce ${source.kind} « ${item.key} » refusée par Discord, abandonnée`, e);
+        }
         store.markAnnounced(source.kind, [item.key]);
-        logger.info(`annonce ${source.kind} postée`, { key: item.key });
         await new Promise((r) => setTimeout(r, POST_DELAY_MS));
       }
     }
