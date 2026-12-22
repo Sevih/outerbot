@@ -3,7 +3,7 @@
  * en-tête compris, sans couper une ligne (donc jamais un lien) au milieu.
  */
 import { describe, expect, it } from 'vitest';
-import { fitLines } from '../src/lib/text.js';
+import { fitLines, joinWithin } from '../src/lib/text.js';
 
 /** Ligne réelle de /char : lien du perso + lien du fil de build (ids à 19 chiffres). */
 const line = (i: number): string =>
@@ -54,5 +54,13 @@ describe('fitLines', () => {
 
   it('une seule ligne trop longue : jamais coupée, remplacée par « … and 1 more »', () => {
     expect(fitLines(null, ['x'.repeat(50)], 20)).toBe('… and 1 more');
+  });
+});
+
+describe('joinWithin', () => {
+  it('liste entière si elle tient, sinon coupée entre deux noms', () => {
+    expect(joinWithin(['aa', 'bb'], 6)).toBe('aa, bb');
+    expect(joinWithin(['aa', 'bb', 'cc'], 6)).toBe('aa, bb, … +1');
+    expect(joinWithin([], 6)).toBe('');
   });
 });

@@ -89,6 +89,8 @@ export interface SyncReport {
   created: string[];
   failed: string[];
   total: number;
+  /** Un autre passage était déjà en cours : celui-ci n'a rien fait. */
+  busy?: boolean;
 }
 
 let syncing = false;
@@ -99,7 +101,7 @@ export async function syncForumPosts(
   store: Store,
   force = false,
 ): Promise<SyncReport> {
-  if (syncing) return { created: [], failed: [], total: 0 };
+  if (syncing) return { created: [], failed: [], total: 0, busy: true };
   syncing = true;
   try {
     return await withIndexLock(() => createMissingPosts(client, store, force));

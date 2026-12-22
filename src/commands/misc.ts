@@ -13,7 +13,7 @@ export const helpCommand: Command = {
       .setDescription(
         [
           '**/char** — character card (wiki link, build thread)',
-          '**/item** — equipment lookup (weapon, amulet, set, EE, talisman)',
+          '**/item** — equipment lookup (weapon, amulet, set, EE, talisman, Chaos gear)',
           '**/guide** — find a guide by category or title',
           '',
           `📝 Post your character reviews in <#${config.reviews.forumChannelId}> — format:`,

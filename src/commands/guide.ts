@@ -1,13 +1,30 @@
 /** /guide — liens vers les guides du wiki, par catégorie ou par titre. */
-import { MessageFlags, SlashCommandBuilder } from 'discord.js';
+import { EmbedBuilder, MessageFlags, SlashCommandBuilder } from 'discord.js';
 import { config } from '../config.js';
-import { wiki } from '../wiki/client.js';
+import { fitLines } from '../lib/text.js';
+import { wiki, type WikiGuide } from '../wiki/client.js';
 import { joinUrl } from '../wiki/links.js';
 import type { Command } from './types.js';
 
 /** « world-boss » → « World Boss ». */
 const pretty = (slug: string): string =>
   slug.replace(/-/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+
+/**
+ * Le guide demandé : « catégorie/slug » (valeur d'une suggestion), slug seul, ou
+ * titre tapé sans choisir de suggestion, entier ou en partie s'il est le seul.
+ */
+export function findGuide(guides: readonly WikiGuide[], ref: string): WikiGuide | undefined {
+  const typed = ref.trim().toLowerCase();
+  if (!typed) return undefined;
+  const exact =
+    guides.find((g) => `${g.category}/${g.slug}` === typed) ??
+    guides.find((g) => g.slug === typed) ??
+    guides.find((g) => g.title.toLowerCase() === typed);
+  if (exact) return exact;
+  const partial = guides.filter((g) => g.title.toLowerCase().includes(typed));
+  return partial.length === 1 ? partial[0] : undefined;
+}
 
 export const guideCommand: Command = {
   data: new SlashCommandBuilder()
@@ -56,8 +73,7 @@ export const guideCommand: Command = {
     }
 
     if (guideRef) {
-      const [cat, slug] = guideRef.includes('/') ? guideRef.split('/', 2) : [null, guideRef];
-      const guide = guides.find((g) => g.slug === slug && (!cat || g.category === cat));
+      const guide = findGuide(guides, guideRef);
       if (!guide) {
         await interaction.reply({ content: '❌ Guide not found.', flags: MessageFlags.Ephemeral });
         return;
@@ -77,13 +93,20 @@ export const guideCommand: Command = {
       });
       return;
     }
-    await interaction.reply({
-      content:
-        `📂 **${pretty(category!)}** contains:\n${inCategory.map((g) => `• ${g.title}`).join('\n')}`.slice(
-          0,
-          2000,
+    // En embed : ses 4096 caractères laissent la place aux liens.
+    const embed = new EmbedBuilder()
+      .setTitle(`📂 ${pretty(category!)}`)
+      .setColor(0xe53e3e)
+      .setDescription(
+        fitLines(
+          null,
+          inCategory.map((g) => {
+            const page = joinUrl(config.siteBaseUrl, g.href);
+            return `• ${page ? `[${g.title}](${page})` : g.title}`;
+          }),
+          4096,
         ),
-      flags: MessageFlags.Ephemeral,
-    });
+      );
+    await interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
   },
 };

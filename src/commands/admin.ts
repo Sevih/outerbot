@@ -20,6 +20,7 @@ import { MessageFlags, SlashCommandBuilder } from 'discord.js';
 import { config } from '../config.js';
 import { syncForumPosts } from '../reviews/forum-sync.js';
 import { resyncFromDiscord } from '../reviews/resync.js';
+import { joinWithin } from '../lib/text.js';
 import { wiki } from '../wiki/client.js';
 import { safeAutocompleteChoices } from './helpers.js';
 import { registerCommands } from './register.js';
@@ -30,6 +31,9 @@ function threadIdFrom(input: string): string | null {
   const m = input.match(/discord\.com\/channels\/\d+\/(\d+)/) ?? input.match(/^(\d{15,})$/);
   return m ? m[1]! : null;
 }
+
+/** Longueur d'une liste de noms dans une réponse : deux tiennent sous les 2000 de Discord. */
+const LIST_MAX = 800;
 
 export const adminCommand: Command = {
   data: new SlashCommandBuilder()
@@ -92,11 +96,15 @@ export const adminCommand: Command = {
     if (sub === 'sync') {
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       const report = await syncForumPosts(interaction.client, store, true);
+      if (report.busy) {
+        await interaction.editReply('⏳ Un sync est déjà en cours — réessaie dans une minute.');
+        return;
+      }
       await interaction.editReply(
         report.created.length || report.failed.length
           ? `✅ ${report.created.length} post(s) créé(s)` +
-              (report.created.length ? ` : ${report.created.join(', ')}` : '') +
-              (report.failed.length ? ` · ⚠ échec(s) : ${report.failed.join(', ')}` : '')
+              (report.created.length ? ` : ${joinWithin(report.created, LIST_MAX)}` : '') +
+              (report.failed.length ? ` · ⚠ échec(s) : ${joinWithin(report.failed, LIST_MAX)}` : '')
           : `✓ Rien à créer — les ${report.total} persos ont leur post.`,
       );
       return;
@@ -111,10 +119,10 @@ export const adminCommand: Command = {
             ? ` ${report.refused} écartée(s) (âge de compte ou rôle de dépôt).`
             : '') +
           (report.unresolved.length
-            ? `\n⚠ Threads non reliés (à /admin link ou renommer) : ${report.unresolved.join(', ')}`
+            ? `\n⚠ Threads non reliés (à /admin link ou renommer) : ${joinWithin(report.unresolved, LIST_MAX)}`
             : '') +
           (report.incomplete.length
-            ? `\n⚠ Lecture incomplète, anciennes reviews gardées (relancer) : ${report.incomplete.join(', ')}`
+            ? `\n⚠ Lecture incomplète, anciennes reviews gardées (relancer) : ${joinWithin(report.incomplete, LIST_MAX)}`
             : ''),
       );
       return;

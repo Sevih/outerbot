@@ -1,5 +1,16 @@
 /** Petits outils de texte PURS (sans Discord), partagés par les commandes. */
 
+/** « a, b, c », coupé entre deux éléments au-delà de `limit`, avec le nombre restant. */
+export function joinWithin(items: readonly string[], limit: number): string {
+  let out = '';
+  for (const [i, item] of items.entries()) {
+    const next = out ? `${out}, ${item}` : item;
+    if (next.length > limit) return `${out}${out ? ', ' : ''}… +${items.length - i}`;
+    out = next;
+  }
+  return out;
+}
+
 /**
  * En-tête + lignes, sous `limit` caractères (2000 pour un message Discord,
  * 1024 pour un champ d'embed) : on garde des lignes ENTIÈRES (jamais un lien
