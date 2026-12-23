@@ -1,7 +1,10 @@
 # Réglages pnpm. Autorise ces dépendances de confiance à exécuter leur script de
-# build (better-sqlite3 = binaire natif, esbuild, lefthook = binaire des git
-# hooks). Le reste reste bloqué par défaut (protection supply-chain).
+# build (esbuild, lefthook = binaire des git hooks). Le reste reste bloqué par
+# défaut (protection supply-chain).
+# better-sqlite3 : refusé exprès. Depuis la 13, ses binaires sont livrés dans le
+# paquet ; autorisé, pnpm lancerait quand même node-gyp (il voit un binding.gyp),
+# qui échoue dans l'image de production, sans Python ni make.
 allowBuilds:
-  better-sqlite3: true
+  better-sqlite3: false
   esbuild: true
   lefthook: true

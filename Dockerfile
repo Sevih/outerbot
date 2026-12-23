@@ -3,8 +3,8 @@
 # Image de production outerbot (bot Discord + API reviews).
 #
 # Multi-stage : deps complètes → build tsc → deps de PROD seules → runner
-# minimal non-root. better-sqlite3 est un module NATIF : son binaire vient des
-# prebuilds officiels au `pnpm install` (autorisé via allowBuilds dans
+# minimal non-root. better-sqlite3 est un module NATIF : son binaire est livré
+# dans le paquet npm, sa compilation est refusée (allowBuilds dans
 # pnpm-workspace.yaml) — aucune toolchain C++ dans l'image.
 ###############################################################################
 
