@@ -13,7 +13,7 @@
  * après la migration, aucun post ne serait connu par id et chaque perso en
  * recevrait un second.
  *
- * Tourne au boot, puis en cron (config.syncIntervalMs), et à la demande via
+ * Tourne au boot, puis en cron (config.syncIntervalMs ; 10 min après un échec), et à la demande via
  * /sync. Réentrance : un seul sync à la fois (un second est ignoré), et jamais
  * pendant un resync (verrou partagé, cf. index-lock.ts : il attend la fin).
  */
@@ -23,6 +23,7 @@ import { logger } from '../lib/logger.js';
 import type { Store } from '../db/store.js';
 import { wiki, type WikiCharacter } from '../wiki/client.js';
 import { joinUrl } from '../wiki/links.js';
+import { startRetryLoop } from './boot.js';
 import { withIndexLock } from './index-lock.js';
 
 /** Délai entre deux créations de posts (rate limit Discord). */
@@ -181,14 +182,12 @@ async function createMissingPosts(
   return report;
 }
 
-/** Cron du sync — démarre la boucle périodique (et un premier passage). */
-export function startForumSyncLoop(client: Client, store: Store): NodeJS.Timeout {
-  void syncForumPosts(client, store, true).catch((e) =>
-    logger.error('forum-sync initial échoué', e),
-  );
-  return setInterval(() => {
-    void syncForumPosts(client, store, true).catch((e) =>
-      logger.error('forum-sync périodique échoué', e),
-    );
-  }, config.syncIntervalMs);
+/** Boucle du sync : un premier passage, puis périodique ; un passage raté se retente dans 10 min. */
+export function startForumSyncLoop(client: Client, store: Store): void {
+  startRetryLoop({
+    run: () => syncForumPosts(client, store, true),
+    onError: (e) => logger.error('forum-sync échoué — nouvel essai dans 10 min', e),
+    everyMs: config.syncIntervalMs,
+    retryMs: 10 * 60_000,
+  });
 }
