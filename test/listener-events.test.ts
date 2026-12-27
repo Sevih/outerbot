@@ -4,7 +4,7 @@
  * suivre quand même. Seuls les appels REST sont simulés.
  */
 import { Client, GatewayIntentBits } from 'discord.js';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.hoisted(() => {
   Object.assign(process.env, {
@@ -90,7 +90,11 @@ beforeEach(() => {
   };
   internals.user = internals.users._add({ id: '9', username: 'bot', bot: true });
   internals.ws.status = 0; // Ready : sinon les paquets sont mis en attente
-  const guild = internals.guilds._add({ id: '100', name: 'g' });
+  const guild = internals.guilds._add({
+    id: '100',
+    name: 'g',
+    roles: [{ id: '77', name: 'membre', permissions: '0' }],
+  });
   internals.channels._add({ id: '5', type: 15, guild_id: '100', available_tags: [] }, guild);
 
   message = rest('4/5\nAvis.');
@@ -209,6 +213,58 @@ describe('message refusé', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('message refusé, puis modifié dans la minute', () => {
+  const REPLY = '1500000000000000001';
+  const bad = '4/5 un long avis sur la même ligne';
+  const good = '4/5\nUn long avis.';
+  let del: { mock: { calls: unknown[][] } };
+  const deleted = () => del.mock.calls.map(([route]) => String(route).split('/').at(-1));
+  const send = (t: string, content: string, roles = ['77']) => {
+    message = rest(content);
+    gateway(t, { ...message, member: { roles } });
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(client.rest, 'post').mockResolvedValue({ ...rest('raison'), id: REPLY });
+    del = vi.spyOn(client.rest, 'delete').mockResolvedValue(undefined);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('corrigé : review déposée, votes amorcés, seule la réponse est effacée', async () => {
+    send('MESSAGE_CREATE', bad);
+    await vi.advanceTimersByTimeAsync(30_000);
+    send('MESSAGE_UPDATE', good);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(store.countReviews()).toBe(1);
+    expect(puts).toHaveLength(3);
+    expect(deleted()).toEqual([REPLY]);
+  });
+
+  it('corrigé avant que la réponse du bot soit partie : même résultat', async () => {
+    await client.channels.fetch('60');
+    send('MESSAGE_CREATE', bad);
+    send('MESSAGE_UPDATE', good);
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(store.countReviews()).toBe(1);
+    expect(deleted()).toEqual([REPLY]);
+  });
+
+  it.each([
+    ['toujours mal écrit', '3/5 encore sur une ligne', ['77']],
+    ['auteur sans le rôle requis', good, []],
+  ])('%s : les deux messages partent à l’heure prévue', async (_, content, roles) => {
+    send('MESSAGE_CREATE', bad, roles);
+    await vi.advanceTimersByTimeAsync(30_000);
+    send('MESSAGE_UPDATE', content, roles);
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(store.countReviews()).toBe(0);
+    expect(deleted().sort()).toEqual([ID, REPLY]);
   });
 });
 

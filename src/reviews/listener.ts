@@ -16,8 +16,8 @@
  * de quatre heures). Pour la même raison, tout autre événement d'un tel fil fait
  * relire son message sur Discord.
  *
- * Un message invalide est expliqué puis effacé (le thread reste propre) ; un
- * thread inconnu du mapping est ignoré en silence.
+ * Un message invalide est expliqué puis effacé (le thread reste propre), sauf si
+ * son auteur le corrige avant ; un thread inconnu du mapping est ignoré en silence.
  */
 import type {
   Client,
@@ -50,7 +50,8 @@ export const REVIEW_PARTIALS = [
 const REJECTION_MESSAGES: Record<ReviewRejection, string | null> = {
   duplicate: '⚠️ You already have a review for this character. Delete your previous one first.',
   bad_format:
-    '❌ Invalid format. Please use:\n```\nX/5\nYour review text here (at least 3 characters)\n```',
+    '❌ Invalid format. Edit your message, or post a new one, like this:\n' +
+    '```\nX/5\nYour review text here (at least 3 characters)\n```',
   empty_after_sanitize: '❌ Your review text is empty after sanitization.',
   unknown_thread: null, // pas un thread de review — silence
 };
@@ -58,21 +59,41 @@ const REJECTION_MESSAGES: Record<ReviewRejection, string | null> = {
 /** Temps laissé à l'auteur pour lire la réponse du bot (et copier son texte, s'il est refusé). */
 const REJECTED_TTL_MS = 60_000;
 
+/** Un message refusé, en attente d'effacement ; sans réponse ni minuteur tant que la réponse part. */
+interface Rejected {
+  reply?: Message;
+  timer?: NodeJS.Timeout;
+}
+
 /**
  * Répond, laisse lire, puis efface la question ET la réponse ensemble : effacé
- * tout de suite, un long avis refusé pour sa mise en forme serait perdu.
+ * tout de suite, un long avis refusé pour sa mise en forme serait perdu. Sorti
+ * de `rejected` entre-temps (corrigé sur place), le message reste.
  */
-async function explainAndDelete(message: Message, text: string): Promise<void> {
+async function explainAndDelete(
+  rejected: Map<string, Rejected>,
+  message: Message,
+  text: string,
+): Promise<void> {
+  const entry: Rejected = {};
+  rejected.set(message.id, entry);
   try {
     const reply = await message.reply({
       content: `${text}\n-# Both messages disappear in 1 minute: copy your text if you want to keep it.`,
     });
-    setTimeout(() => {
+    if (rejected.get(message.id) !== entry) {
+      await reply.delete(); // corrigé pendant l'envoi de la réponse
+      return;
+    }
+    entry.reply = reply;
+    entry.timer = setTimeout(() => {
+      rejected.delete(message.id);
       void reply.delete().catch(() => {});
       void message.delete().catch(() => {});
     }, REJECTED_TTL_MS);
   } catch {
     /* le message a pu disparaître entre-temps */
+    if (rejected.get(message.id) === entry) rejected.delete(message.id);
   }
 }
 
@@ -171,39 +192,53 @@ export function attachReviewListeners(client: Client, store: Store): void {
     if (inForum(thread.parentId) && !thread.joined) void thread.join().catch(() => {});
   });
 
-  /** `roles` : ceux de l'événement, quand le message a été relu sans son membre. */
-  const onMessage = async (
-    message: Message,
-    roles = message.member ? [...message.member.roles.cache.keys()] : null,
-  ): Promise<void> => {
-    if (message.author.bot) return;
-    if (!inForum(message.channel.isThread() ? message.channel.parentId : null)) return;
+  const rejected = new Map<string, Rejected>();
+  const rolesOf = (message: Message): string[] | null =>
+    message.member ? [...message.member.roles.cache.keys()] : null;
 
+  /**
+   * Dépose la review d'un message : null si elle est dans l'index, sinon ce qu'il
+   * faut dire à l'auteur (chaîne vide : rien, ce n'est pas un post de review).
+   */
+  const deposit = (message: Message, roles: string[] | null): string | null => {
     // Garde-fous de dépôt (âge de compte, rôles) — les mêmes que le resync.
     const gate = reviewGate(message.author.createdTimestamp, roles, Date.now(), config.reviews);
-    if (!gate.allowed) {
-      await explainAndDelete(message, `❌ ${gate.reason}`);
-      return;
-    }
-
+    if (!gate.allowed) return `❌ ${gate.reason}`;
     const rejection = tryAddReview(store, message);
-    if (rejection === null) {
-      // Amorce des votes — le resync sait que ces deux-là sont du bot.
-      await message.react('✅').catch(() => {});
-      await message.react('👍').catch(() => {});
-      await message.react('👎').catch(() => {});
-      return;
-    }
-    const explain = REJECTION_MESSAGES[rejection];
-    if (explain) await explainAndDelete(message, explain);
+    return rejection === null ? null : (REJECTION_MESSAGES[rejection] ?? '');
+  };
+  /** Amorce des votes — le resync sait que ces deux-là sont du bot. */
+  const seedVotes = async (message: Message): Promise<void> => {
+    await message.react('✅').catch(() => {});
+    await message.react('👍').catch(() => {});
+    await message.react('👎').catch(() => {});
+  };
+
+  /** `roles` : ceux de l'événement, quand le message a été relu sans son membre. */
+  const onMessage = async (message: Message, roles = rolesOf(message)): Promise<void> => {
+    if (message.author.bot) return;
+    if (!inForum(message.channel.isThread() ? message.channel.parentId : null)) return;
+    const explain = deposit(message, roles);
+    if (explain === null) await seedVotes(message);
+    else if (explain) await explainAndDelete(rejected, message, explain);
   };
   client.on(Events.MessageCreate, (message) => {
     void onMessage(message).catch((e) => logger.error('listener messageCreate en erreur', e));
   });
 
   // Un message édité : la review suit (note, texte) ou sort de l'index si elle
-  // n'est plus au format. Un message qui n'est pas une review ne change rien.
-  const onEdit = (message: Message): void => {
+  // n'est plus au format. Un message refusé et corrigé à temps est déposé et
+  // reste. Un autre message qui n'est pas une review ne change rien.
+  const onEdit = (message: Message, roles = rolesOf(message)): void => {
+    const pending = rejected.get(message.id);
+    if (pending) {
+      if (deposit(message, roles) !== null) return;
+      rejected.delete(message.id);
+      clearTimeout(pending.timer);
+      void pending.reply?.delete().catch(() => {});
+      void seedVotes(message);
+      return;
+    }
     const { maxTextLength } = config.reviews;
     const outcome = applyEdit(store, message.id, message.content, maxTextLength);
     if (outcome === 'not_a_review') return;
@@ -234,7 +269,7 @@ export function attachReviewListeners(client: Client, store: Store): void {
       return;
     }
     if (t === 'MESSAGE_UPDATE') {
-      onEdit(message);
+      onEdit(message, d?.member?.roles ?? null);
     }
     rescoreFromReactions(store, message.id, message.reactions.cache);
   };
