@@ -33,13 +33,14 @@ import { config } from '../config.js';
 import { logger } from '../lib/logger.js';
 import { couponEmbed } from '../announce/core.js';
 import { runAnnouncements } from '../announce/announcer.js';
-import { couponApi, type CouponOp, type RawCoupon } from '../coupons/client.js';
+import { couponApi, type ApplyResult, type CouponOp, type RawCoupon } from '../coupons/client.js';
 import {
   announcementNote,
   canManageCoupons,
   codeChoices,
   dateChoices,
   findCoupon,
+  isApplied,
   isDate,
   isValidCode,
   MAX_REWARDS,
@@ -165,6 +166,20 @@ async function buildOp(
   return { op, preview: coupon, verb: sub === 'add' ? 'Add' : 'Update' };
 }
 
+/**
+ * Envoie l'opération. Sans réponse du site, la liste relue dit si elle est passée ;
+ * undefined : elle ne s'y voit pas, ou la liste ne se lit pas non plus.
+ */
+export async function applyOrCheck(op: CouponOp): Promise<ApplyResult | undefined> {
+  try {
+    return await couponApi.apply(op);
+  } catch (e) {
+    logger.warn(`coupon ${op.action} : pas de réponse du site, liste relue`, e);
+    const list = await couponApi.list(true).catch(() => []);
+    return list.length > 0 && isApplied(list, op) ? { ok: true } : undefined;
+  }
+}
+
 async function execute(interaction: ChatInputCommandInteraction, { store }: CommandContext) {
   if (!couponApi.enabled()) {
     await interaction.reply({
@@ -239,7 +254,16 @@ async function execute(interaction: ChatInputCommandInteraction, { store }: Comm
   }
 
   await click.update({ content: '⏳ Saving…', components: [] });
-  const res = await couponApi.apply(op);
+  const res = await applyOrCheck(op);
+  if (!res) {
+    await interaction.editReply({
+      content:
+        '⚠️ The site did not confirm in time, and the change does not show yet. ' +
+        'Wait a minute, then run the command again: it cannot be saved twice.',
+      embeds: [],
+    });
+    return;
+  }
   if (!res.ok) {
     await interaction.editReply({
       content: `❌ Not saved:\n${res.errors.map((e) => `• ${e}`).join('\n')}`,

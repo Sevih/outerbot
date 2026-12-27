@@ -6,7 +6,7 @@
  */
 import { shiftDays } from '../announce/core.js';
 import type { WikiCoupon } from '../wiki/client.js';
-import type { LiveCoupon, RawCoupon, RewardChoice } from './client.js';
+import type { CouponOp, LiveCoupon, RawCoupon, RewardChoice } from './client.js';
 
 /** Nombre de paires récompense/quantité proposées par la commande. */
 export const MAX_REWARDS = 5;
@@ -181,3 +181,21 @@ export const toRaw = (c: LiveCoupon): RawCoupon => ({
   end: c.end,
   description: Object.fromEntries(c.rewards.map((r) => [r.id, r.qty])),
 });
+
+/**
+ * L'opération est-elle visible dans la liste ? Répond à la place du site quand il
+ * n'a pas confirmé une écriture à temps.
+ */
+export function isApplied(list: LiveCoupon[], op: CouponOp): boolean {
+  if (op.action === 'remove') return !findCoupon(list, op.code);
+  const { coupon } = op;
+  if (op.action === 'edit' && op.code !== coupon.code && findCoupon(list, op.code)) return false;
+  const live = findCoupon(list, coupon.code);
+  if (!live || live.start !== coupon.start || live.end !== coupon.end) return false;
+  const wanted = Object.entries(coupon.description);
+  const { description } = toRaw(live);
+  return (
+    wanted.length === Object.keys(description).length &&
+    wanted.every(([id, qty]) => description[id] === qty)
+  );
+}

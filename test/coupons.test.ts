@@ -2,13 +2,25 @@
  * /coupon — droits, dates, récompenses, suggestions, et la définition de la
  * commande elle-même (Discord la refuse au déploiement si elle est mal formée).
  */
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+vi.hoisted(() => {
+  Object.assign(process.env, {
+    GUILD_ID: 'g1',
+    DISCORD_TOKEN: 'jeton-de-test',
+    CLIENT_ID: 'c1',
+    ADMIN_USER_ID: 'a1',
+    REVIEW_FORUM_ID: 'forum',
+  });
+});
+
 import {
   announcementNote,
   canManageCoupons,
   codeChoices,
   dateChoices,
   findCoupon,
+  isApplied,
   isDate,
   isValidCode,
   normalizeCode,
@@ -17,7 +29,7 @@ import {
   toAnnouncement,
   toRaw,
 } from '../src/coupons/core.js';
-import type { LiveCoupon } from '../src/coupons/client.js';
+import { couponApi, type CouponOp, type LiveCoupon } from '../src/coupons/client.js';
 
 const live = (over: Partial<LiveCoupon> = {}): LiveCoupon => ({
   code: 'GOLDMOONPTY',
@@ -206,5 +218,44 @@ describe('définition de /coupon', () => {
       if (firstOptional >= 0)
         expect(opts.slice(firstOptional).every((o) => !o.required)).toBe(true);
     }
+  });
+});
+
+describe('site qui ne confirme pas l’écriture', () => {
+  const add: CouponOp = { action: 'add', coupon: toRaw(live()) };
+  const edit = (code: string, over: Partial<LiveCoupon>): CouponOp => ({
+    action: 'edit',
+    code,
+    coupon: toRaw(live(over)),
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('la liste dit si l’opération est passée', () => {
+    expect(isApplied([live()], add)).toBe(true);
+    expect(isApplied([live({ end: '2026-11-30' })], add)).toBe(false);
+    expect(isApplied([live({ rewards: [] })], add)).toBe(false);
+    expect(isApplied([], add)).toBe(false);
+    expect(isApplied([live()], { action: 'remove', code: 'GOLDMOONPTY' })).toBe(false);
+    expect(isApplied([live()], { action: 'remove', code: 'AUTRE' })).toBe(true);
+  });
+
+  it('code renommé : l’ancien doit avoir disparu', () => {
+    const op = edit('GOLDMOONPTY', { code: 'NEWCODE' });
+    expect(isApplied([live({ code: 'NEWCODE' })], op)).toBe(true);
+    expect(isApplied([live(), live({ code: 'NEWCODE' })], op)).toBe(false);
+  });
+
+  it('pas de réponse : enregistré si la liste le montre, sinon incertain', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(couponApi, 'apply').mockRejectedValue(new Error('timeout'));
+    const list = vi.spyOn(couponApi, 'list').mockResolvedValue([live()]);
+    const { applyOrCheck } = await import('../src/commands/coupon.js');
+    expect(await applyOrCheck(add)).toEqual({ ok: true });
+    list.mockResolvedValue([live({ code: 'AUTRE' })]);
+    expect(await applyOrCheck(add)).toBeUndefined();
+    list.mockRejectedValue(new Error('panne'));
+    expect(await applyOrCheck(add)).toBeUndefined();
   });
 });
