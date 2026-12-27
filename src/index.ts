@@ -7,13 +7,15 @@
  *      resync complet depuis Discord reconstruit l'index tout seul, AVANT le
  *      forum-sync, et se retente tant qu'il échoue ;
  *   4. sinon l'index se rattrape en arrière-plan (ce qui s'est passé pendant
- *      l'arrêt), puis une fois par jour.
+ *      l'arrêt), puis une fois par jour, et après une coupure de Discord dont
+ *      les événements sont perdus.
  * Arrêt propre sur SIGTERM/SIGINT (Docker stop).
  */
 import { Client, Events, GatewayIntentBits, MessageFlags } from 'discord.js';
 import { config } from './config.js';
 import { openDb } from './db/db.js';
 import { Store } from './db/store.js';
+import { watchGateway } from './lib/gateway.js';
 import { logger } from './lib/logger.js';
 import { consume } from './lib/rate-limiter.js';
 import { commandsByName } from './commands/index.js';
@@ -21,7 +23,7 @@ import { REVIEW_PARTIALS, attachReviewListeners } from './reviews/listener.js';
 import { startForumSyncLoop } from './reviews/forum-sync.js';
 import { startAnnounceLoop } from './announce/announcer.js';
 import { resyncFromDiscord } from './reviews/resync.js';
-import { indexThenStart, startCatchUpLoop } from './reviews/boot.js';
+import { indexThenStart, startRetryLoop } from './reviews/boot.js';
 import { startHttpServer } from './http/server.js';
 
 const db = openDb(config.db.path);
@@ -38,6 +40,10 @@ const client = new Client({
 });
 
 attachReviewListeners(client, store);
+
+// Posé quand la boucle de rattrapage démarre ; avant, l'index se lit de toute façon.
+let catchUpNow: (() => void) | undefined;
+watchGateway(client, () => catchUpNow?.());
 
 client.once(Events.ClientReady, (ready) => {
   logger.info(`connecté : ${ready.user.tag}`);
@@ -57,8 +63,8 @@ client.once(Events.ClientReady, (ready) => {
     // Rattrapage d'abord : un post supprimé pendant l'arrêt doit être sorti de
     // l'index pour que le forum-sync, qui attend derrière lui, le recrée.
     start: () => {
-      void startCatchUpLoop({
-        catchUp: () => resyncFromDiscord(client, store, { catchUp: true }),
+      catchUpNow = startRetryLoop({
+        run: () => resyncFromDiscord(client, store, { catchUp: true }),
         onError: (e) => logger.error('rattrapage de l’index échoué — nouvel essai dans 10 min', e),
         everyMs: config.catchUpIntervalMs,
         retryMs: 10 * 60_000,

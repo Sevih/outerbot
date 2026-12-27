@@ -11,6 +11,7 @@
 import { createServer, type RequestListener, type Server } from 'node:http';
 import type { Client } from 'discord.js';
 import { config } from '../config.js';
+import { isConnected } from '../lib/gateway.js';
 import { logger } from '../lib/logger.js';
 import type { Store } from '../db/store.js';
 import type { Review } from '../reviews/core.js';
@@ -46,10 +47,10 @@ export function requestHandler(store: Store, client: Client): RequestListener {
     if (req.method !== 'GET') return json(405, { error: 'method not allowed' });
 
     if (url.pathname === '/health') {
-      const healthy = client.isReady();
+      const healthy = isConnected(client);
       return json(healthy ? 200 : 503, {
         status: healthy ? 'healthy' : 'unhealthy',
-        discord: client.isReady() ? 'connected' : 'disconnected',
+        discord: healthy ? 'connected' : 'disconnected',
         reviews: store.countReviews(),
         threads: store.countThreads(),
         wiki: wiki.status(),

@@ -29,24 +29,40 @@ export async function indexThenStart(deps: IndexThenStartDeps): Promise<void> {
 }
 
 /**
- * Rattrapage périodique de l'index : ce qui s'est passé pendant un arrêt du bot
- * (ou une coupure du gateway) n'arrive par aucun événement. Un passage raté se
- * retente après `retryMs`, un passage réussi revient après `everyMs`.
+ * Passage répété : un passage raté se retente après `retryMs`, un passage réussi
+ * revient après `everyMs`. Rend de quoi en lancer un tout de suite ; demandé
+ * pendant un passage, il part juste après (celui en cours a pu lire trop tôt).
  */
-export interface CatchUpDeps {
-  catchUp: () => Promise<unknown>;
+export interface RetryLoopDeps {
+  run: () => Promise<unknown>;
   onError: (e: unknown) => void;
   everyMs: number;
   retryMs: number;
 }
 
-export async function startCatchUpLoop(deps: CatchUpDeps): Promise<void> {
-  let delay = deps.everyMs;
-  try {
-    await deps.catchUp();
-  } catch (e) {
-    deps.onError(e);
-    delay = deps.retryMs;
-  }
-  setTimeout(() => void startCatchUpLoop(deps), delay);
+export function startRetryLoop(deps: RetryLoopDeps): () => void {
+  let timer: NodeJS.Timeout | undefined;
+  let running = false;
+  let again = false;
+  const pass = async (): Promise<void> => {
+    if (running) {
+      again = true;
+      return;
+    }
+    clearTimeout(timer);
+    running = true;
+    let delay = deps.everyMs;
+    try {
+      await deps.run();
+    } catch (e) {
+      deps.onError(e);
+      delay = deps.retryMs;
+    }
+    running = false;
+    if (again) delay = 0;
+    again = false;
+    timer = setTimeout(() => void pass(), delay);
+  };
+  void pass();
+  return () => void pass();
 }

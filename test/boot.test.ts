@@ -3,7 +3,7 @@
  * bloque pas tout, il se retente jusqu'à réussir, puis la boucle démarre.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { indexThenStart, startCatchUpLoop } from '../src/reviews/boot.js';
+import { indexThenStart, startRetryLoop } from '../src/reviews/boot.js';
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -74,23 +74,46 @@ describe('indexThenStart', () => {
   });
 });
 
-describe('startCatchUpLoop', () => {
+describe('startRetryLoop', () => {
   it('au démarrage, puis à chaque période ; un échec se retente plus tôt', async () => {
-    const catchUp = vi
+    const run = vi
       .fn<() => Promise<void>>()
       .mockRejectedValueOnce(new Error('site pas prêt'))
       .mockResolvedValue(undefined);
     const onError = vi.fn();
-    await startCatchUpLoop({ catchUp, onError, everyMs: 1000, retryMs: 100 });
-    expect(catchUp).toHaveBeenCalledOnce();
+    startRetryLoop({ run, onError, everyMs: 1000, retryMs: 100 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(run).toHaveBeenCalledOnce();
     expect(onError).toHaveBeenCalledOnce();
 
     await vi.advanceTimersByTimeAsync(100);
-    expect(catchUp).toHaveBeenCalledTimes(2);
+    expect(run).toHaveBeenCalledTimes(2);
     await vi.advanceTimersByTimeAsync(999);
-    expect(catchUp).toHaveBeenCalledTimes(2);
+    expect(run).toHaveBeenCalledTimes(2);
     await vi.advanceTimersByTimeAsync(1);
-    expect(catchUp).toHaveBeenCalledTimes(3);
+    expect(run).toHaveBeenCalledTimes(3);
     expect(onError).toHaveBeenCalledOnce();
+  });
+
+  it('réveil : passage immédiat, puis la période repart ; pendant un passage, un seul de plus', async () => {
+    let finish = (): void => {};
+    const run = vi.fn(() => new Promise<void>((r) => (finish = r)));
+    const wake = startRetryLoop({ run, onError: vi.fn(), everyMs: 1000, retryMs: 100 });
+    wake();
+    wake();
+    expect(run).toHaveBeenCalledOnce();
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(run).toHaveBeenCalledTimes(2);
+    finish();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(run).toHaveBeenCalledTimes(2);
+    wake();
+    expect(run).toHaveBeenCalledTimes(3);
+    finish();
+    await vi.advanceTimersByTimeAsync(999);
+    expect(run).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(run).toHaveBeenCalledTimes(4);
   });
 });

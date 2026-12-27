@@ -1,7 +1,7 @@
 /** API HTTP : codes de réponse, et aucune requête ne peut arrêter le process. */
 import { createServer, request, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import type { Client } from 'discord.js';
+import { Client, Status } from 'discord.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.hoisted(() => {
@@ -20,7 +20,8 @@ import { requestHandler } from '../src/http/server.js';
 
 let server: Server;
 let store: Store;
-let ready: boolean;
+let client: Client;
+let shard: { status: Status };
 
 /** Requête brute : `fetch` normaliserait un chemin comme `//`. */
 const status = (path: string, method = 'GET') =>
@@ -35,9 +36,12 @@ const status = (path: string, method = 'GET') =>
   });
 
 beforeEach(async () => {
-  ready = true;
   store = new Store(openDb(':memory:'));
-  const client = { isReady: () => ready } as unknown as Client;
+  // Un vrai client, prêt et connecté : son `isReady()` ne redescend jamais.
+  client = new Client({ intents: [] });
+  shard = { status: Status.Ready };
+  client.ws.status = Status.Ready;
+  client.ws.shards.set(0, shard as never);
   server = createServer(requestHandler(store, client));
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
 });
@@ -51,9 +55,16 @@ describe('API HTTP', () => {
     expect(await status('/reviews', 'POST')).toBe(405);
   });
 
-  it('/health : 503 tant que Discord n’est pas connecté', async () => {
+  it('/health : 503 avant la connexion, et pendant une coupure', async () => {
     expect(await status('/health')).toBe(200);
-    ready = false;
+    for (const cut of [Status.Connecting, Status.Resuming, Status.Disconnected]) {
+      shard.status = cut;
+      expect(client.isReady()).toBe(true);
+      expect(await status('/health')).toBe(503);
+    }
+    shard.status = Status.Ready;
+    expect(await status('/health')).toBe(200);
+    client.ws.status = Status.Idle;
     expect(await status('/health')).toBe(503);
   });
 

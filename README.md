@@ -80,7 +80,9 @@ pnpm test                 # cœur pur + store (base mémoire)
   les reviews déjà admises ; seul `/admin resync` réapplique les règles de dépôt
   (âge de compte, rôle) à toutes.
 - `/status` : état complet (reviews, données wiki, persos sans thread).
-- `/health` (HTTP) : healthcheck Docker.
+- `/health` (HTTP) : healthcheck Docker, 503 tant que la connexion à Discord est
+  coupée. Le bot se reconnecte seul ; un refus définitif (jeton changé, option
+  retirée côté Discord) est au journal et attend une intervention.
 - Les threads hérités de l'ancien bot sont reliés par NOM lors du resync ; les
   irrésolubles sont listés dans le rapport — les relier via `/admin link` ou
   renommer le post.
