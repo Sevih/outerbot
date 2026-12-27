@@ -6,7 +6,7 @@
  * ID, et crée les posts forum MANQUANTS : tags élément/classe/rareté, message
  * d'accueil avec le format attendu et le lien wiki. L'id du perso (et son slug,
  * pour l'affichage) est posé en DB à la création — jamais déduit du nom du
- * post. Un perso renommé garde donc son post.
+ * post. Un perso renommé garde donc son post, remis à son nouveau nom.
  *
  * Chaque passage commence par remplir les ids des lignes qui n'en ont pas
  * encore (base d'avant v3, cf. Store.backfillCharacterIds) : sans ça, juste
@@ -17,7 +17,7 @@
  * /sync. Réentrance : un seul sync à la fois (un second est ignoré), et jamais
  * pendant un resync (verrou partagé, cf. index-lock.ts : il attend la fin).
  */
-import { ChannelType, type Client, type ForumChannel } from 'discord.js';
+import { ChannelType, DiscordAPIError, type Client, type ForumChannel } from 'discord.js';
 import { config } from '../config.js';
 import { logger } from '../lib/logger.js';
 import type { Store } from '../db/store.js';
@@ -64,6 +64,63 @@ export function welcomeMessage(c: WikiCharacter, siteBaseUrl: string): string {
 
 const cap = (s: string): string => (s ? s[0]!.toUpperCase() + s.slice(1) : s);
 
+/** Posts dont le perso a changé de nom, titre et message d'accueil pas encore réécrits. */
+const RENAMED_META = 'renamedPosts';
+const renamedPosts = (store: Store): string[] =>
+  JSON.parse(store.getMeta(RENAMED_META) ?? '[]') as string[];
+const saveRenamedPosts = (store: Store, threadIds: string[]): void =>
+  store.setMeta(RENAMED_META, JSON.stringify([...new Set(threadIds)]));
+
+/** « Cet objet n'existe plus » : inutile de retenter. */
+const isGone = (e: unknown): boolean => e instanceof DiscordAPIError && e.status === 404;
+
+/** Titre et message d'accueil au nom courant ; un post archivé le redevient ensuite. */
+async function rewritePost(client: Client, threadId: string, c: WikiCharacter): Promise<void> {
+  const thread = await client.channels.fetch(threadId);
+  // Un post ouvert par un membre lui appartient : on n'y touche pas.
+  if (!thread?.isThread() || thread.ownerId !== client.user?.id) return;
+  const { archived } = thread;
+  await thread.edit({ name: c.name, archived: false }); // un fil archivé refuse les modifications
+  try {
+    const welcome = await thread.fetchStarterMessage().catch((e: unknown) => {
+      if (isGone(e)) return null;
+      throw e;
+    });
+    if (welcome?.author.id === client.user.id) {
+      await welcome.edit(welcomeMessage(c, config.siteBaseUrl));
+    }
+  } finally {
+    if (archived) await thread.setArchived(true);
+  }
+}
+
+/** Réécrit les posts des persos renommés ; un échec attend le passage suivant. */
+async function updateRenamedPosts(
+  client: Client,
+  store: Store,
+  characters: readonly WikiCharacter[],
+): Promise<void> {
+  for (const threadId of renamedPosts(store)) {
+    const id = store.characterForThread(threadId)?.characterId;
+    const character = characters.find((c) => c.id === id);
+    try {
+      if (character) {
+        await rewritePost(client, threadId, character);
+        logger.info('post d’un perso renommé réécrit', { threadId, slug: character.slug });
+      }
+    } catch (e) {
+      if (!isGone(e)) {
+        logger.warn(`post ${threadId} : nouveau nom pas encore écrit`, e);
+        continue;
+      }
+    }
+    saveRenamedPosts(
+      store,
+      renamedPosts(store).filter((t) => t !== threadId),
+    );
+  }
+}
+
 /**
  * Remplit les ids manquants d'après la liste du site, puis réécrit les slugs des
  * persos renommés ; les slugs qu'elle ne connaît pas sont journalisés (et
@@ -77,7 +134,12 @@ export function fillCharacterIds(store: Store, characters: readonly WikiCharacte
   }
   // Perso renommé : son ancien slug doit être libre avant qu'un autre le reprenne.
   try {
+    const before = new Map(store.allThreads().map((t) => [t.threadId, t.slug]));
     const blocked = store.refreshSlugs(characters);
+    const renamed = store.allThreads().filter((t) => before.get(t.threadId) !== t.slug);
+    if (renamed.length) {
+      saveRenamedPosts(store, [...renamedPosts(store), ...renamed.map((t) => t.threadId)]);
+    }
     if (blocked.length) {
       logger.warn(`index : ${blocked.length} renommage(s) bloqué(s), slug déjà tenu`, { blocked });
     }
@@ -89,6 +151,8 @@ export function fillCharacterIds(store: Store, characters: readonly WikiCharacte
 export interface SyncReport {
   created: string[];
   failed: string[];
+  /** Discord a refusé au moins une création : à retenter bientôt. */
+  retry?: boolean;
   total: number;
   /** Un autre passage était déjà en cours : celui-ci n'a rien fait. */
   busy?: boolean;
@@ -118,6 +182,7 @@ async function createMissingPosts(
 ): Promise<SyncReport> {
   const characters = await wiki.getCharacters(force);
   fillCharacterIds(store, characters);
+  await updateRenamedPosts(client, store, characters);
   const known = store.knownCharacterIds();
   const missing = characters.filter((c) => !known.has(c.id));
   const report: SyncReport = { created: [], failed: [], total: characters.length };
@@ -153,13 +218,20 @@ async function createMissingPosts(
     ].filter((t): t is string => Boolean(t));
 
     try {
-      const thread = await forum.threads.create({
-        name: c.name,
-        autoArchiveDuration: 10080, // 1 semaine — l'archivage n'enlève rien au mapping
-        rateLimitPerUser: 60, // slow mode : 1 message / 60 s
-        message: { content: welcomeMessage(c, config.siteBaseUrl) },
-        appliedTags,
-      });
+      const thread = await forum.threads
+        .create({
+          name: c.name,
+          autoArchiveDuration: 10080, // 1 semaine — l'archivage n'enlève rien au mapping
+          rateLimitPerUser: 60, // slow mode : 1 message / 60 s
+          message: { content: welcomeMessage(c, config.siteBaseUrl) },
+          appliedTags,
+        })
+        .catch((e: unknown) => {
+          // Seul ce refus se retente vite : un post créé puis refusé par la base
+          // serait recréé à chaque passage si sa suppression échoue aussi.
+          report.retry = true;
+          throw e;
+        });
       try {
         store.registerThread(thread.id, c.id, c.slug);
       } catch (e) {
@@ -178,14 +250,17 @@ async function createMissingPosts(
     await new Promise((r) => setTimeout(r, CREATE_DELAY_MS));
   }
 
-  store.setMeta('lastForumSync', new Date().toISOString());
+  if (!report.retry) store.setMeta('lastForumSync', new Date().toISOString());
   return report;
 }
 
 /** Boucle du sync : un premier passage, puis périodique ; un passage raté se retente dans 10 min. */
 export function startForumSyncLoop(client: Client, store: Store): void {
   startRetryLoop({
-    run: () => syncForumPosts(client, store, true),
+    run: async () => {
+      const { retry, failed } = await syncForumPosts(client, store, true);
+      if (retry) throw new Error(`posts non créés : ${failed.join(', ')}`);
+    },
     onError: (e) => logger.error('forum-sync échoué — nouvel essai dans 10 min', e),
     everyMs: config.syncIntervalMs,
     retryMs: 10 * 60_000,

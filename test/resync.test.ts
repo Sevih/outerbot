@@ -85,7 +85,7 @@ function fakeClient(messages: ReturnType<typeof msg>[], threadName = 'Dahlia') {
       fetchArchived: () => Promise.resolve({ threads: new Collection(), hasMore: false }),
     },
   };
-  const fetchChannel = vi.fn(() => Promise.resolve(forum));
+  const fetchChannel = vi.fn<(id: string) => Promise<unknown>>(() => Promise.resolve(forum));
   return { client: { channels: { fetch: fetchChannel } } as unknown as Client, fetchChannel };
 }
 
@@ -202,8 +202,10 @@ describe('id du perso : migration v3 et renommage', () => {
       'Dahlia', // le post garde l'ancien nom
     );
 
+    // Le post est introuvable ici : rien n'est réécrit, et rien n'est créé.
+    fetchChannel.mockResolvedValueOnce(null);
     await syncForumPosts(client, store, true);
-    expect(fetchChannel).not.toHaveBeenCalled();
+    expect(fetchChannel.mock.calls).toEqual([['t1']]);
     expect(store.reviewsFor('1').map((r) => r.id)).toEqual(['m1']);
     expect(store.buildThread('1')).toEqual({ threadId: '111', infoThreadId: null });
 
@@ -581,6 +583,59 @@ describe('forum-sync : un slug repris ne crée pas de post en double', () => {
     const report = await syncNow(create);
     expect(report.failed).toEqual(['nouvelle']);
     expect(remove).toHaveBeenCalledOnce();
+  });
+});
+
+describe('perso renommé : son post suit', () => {
+  const RENAMED = {
+    ...DAHLIA,
+    slug: 'dahlia-prime',
+    name: 'Dahlia Prime',
+    href: '/characters/dahlia-prime',
+  };
+  function post(over: { ownerId?: string; archived?: boolean } = {}) {
+    const welcome = { author: { id: 'bot' }, edit: vi.fn().mockResolvedValue(undefined) };
+    const thread = {
+      isThread: () => true,
+      ownerId: 'bot',
+      archived: false,
+      ...over,
+      edit: vi.fn().mockResolvedValue(undefined),
+      setArchived: vi.fn().mockResolvedValue(undefined),
+      fetchStarterMessage: () => Promise.resolve(welcome),
+    };
+    const fetch = vi.fn().mockResolvedValue(thread);
+    const client = { user: { id: 'bot' }, channels: { fetch } } as unknown as Client;
+    return { client, thread, welcome, fetch };
+  }
+  beforeEach(() => {
+    getCharacters.mockResolvedValue([RENAMED]);
+  });
+
+  it('titre et lien réécrits une seule fois, post archivé ensuite', async () => {
+    const { client, thread, welcome, fetch } = post({ archived: true });
+    await syncForumPosts(client, store, true);
+    await syncForumPosts(client, store, true);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(thread.edit).toHaveBeenCalledWith({ name: 'Dahlia Prime', archived: false });
+    expect(String(welcome.edit.mock.calls[0]![0])).toContain('/characters/dahlia-prime');
+    expect(thread.setArchived).toHaveBeenCalledWith(true);
+  });
+
+  it('Discord en panne : retenté au passage suivant', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { client, thread, welcome } = post();
+    thread.edit.mockRejectedValueOnce(new Error('503'));
+    await syncForumPosts(client, store, true);
+    expect(welcome.edit).not.toHaveBeenCalled();
+    await syncForumPosts(client, store, true);
+    expect(welcome.edit).toHaveBeenCalledOnce();
+  });
+
+  it('post ouvert par un membre : laissé tel quel', async () => {
+    const { client, thread } = post({ ownerId: 'u1' });
+    await syncForumPosts(client, store, true);
+    expect(thread.edit).not.toHaveBeenCalled();
   });
 });
 

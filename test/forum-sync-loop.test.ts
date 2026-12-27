@@ -1,5 +1,5 @@
 /** Boucle du forum-sync : site pas prêt au démarrage, nouvel essai 10 min après et non 6 h. */
-import type { Client } from 'discord.js';
+import { ChannelType, type Client } from 'discord.js';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 vi.hoisted(() => {
@@ -40,4 +40,29 @@ it('échec : nouvel essai dans 10 min ; réussite : passage suivant 6 h après',
   expect(getCharacters).toHaveBeenCalledTimes(2);
   await vi.advanceTimersByTimeAsync(1);
   expect(getCharacters).toHaveBeenCalledTimes(3);
+});
+
+it('création refusée par Discord : nouvel essai dans 10 min, date non posée', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  getCharacters.mockReset();
+  getCharacters.mockResolvedValue([
+    { id: '1', slug: 'dahlia', name: 'Dahlia', element: 'fire', class: 'striker', rarity: 3 },
+  ]);
+  const create = vi.fn().mockRejectedValueOnce(new Error('503')).mockResolvedValue({ id: 't1' });
+  const forum = {
+    type: ChannelType.GuildForum,
+    availableTags: [],
+    setAvailableTags: () => Promise.resolve(),
+    threads: { create },
+  };
+  const client = { channels: { fetch: () => Promise.resolve(forum) } } as unknown as Client;
+  const store = new Store(openDb(':memory:'));
+  startForumSyncLoop(client, store);
+  await vi.advanceTimersByTimeAsync(9 * 60_000);
+  expect(create).toHaveBeenCalledOnce();
+  expect(store.getMeta('lastForumSync')).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(2 * 60_000);
+  expect(create).toHaveBeenCalledTimes(2);
+  expect(store.countThreads()).toBe(1);
+  expect(store.getMeta('lastForumSync')).toBeDefined();
 });
