@@ -109,6 +109,29 @@ describe('runAnnouncements', () => {
     expect(store.announcedKeys('news').has('n1')).toBe(true);
   });
 
+  it('envoi répété : même identifiant, que Discord doit reconnaître', async () => {
+    wiki.fetchCoupons.mockResolvedValue([coupon('NEW1'), coupon('NEW2')]);
+    send.mockRejectedValueOnce(new Error('pas de réponse'));
+    await expect(run()).rejects.toThrow();
+    await run();
+    const sent = send.mock.calls.map(([m]) => m as { nonce: string; enforceNonce: boolean });
+    expect(sent).toHaveLength(3);
+    expect(sent.every((m) => m.enforceNonce && m.nonce.length <= 25)).toBe(true);
+    expect(sent[1]!.nonce).toBe(sent[0]!.nonce);
+    expect(sent[2]!.nonce).not.toBe(sent[0]!.nonce);
+  });
+
+  it('nouvelle trop ancienne : jamais postée, dite une seule fois au journal', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    wiki.fetchChangelog.mockResolvedValue([news('n0'), { ...news('tard'), date: '2026-12-19' }]);
+    await run();
+    await run();
+    expect(send).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledOnce();
+    expect(store.announcedKeys('news').size).toBe(1);
+    warn.mockRestore();
+  });
+
   it('une route du site en panne n’arrête pas l’autre', async () => {
     wiki.fetchCoupons.mockRejectedValue(new Error('HTTP 500'));
     wiki.fetchChangelog.mockResolvedValue([news('n1')]);

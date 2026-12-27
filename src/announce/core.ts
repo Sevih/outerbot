@@ -2,6 +2,7 @@
  * Annonces — cœur PUR : quelles entrées sont nouvelles, et leur embed.
  * Aucun accès Discord ni réseau ici (testé tel quel, cf. test/announce.test.ts).
  */
+import { createHash } from 'node:crypto';
 import {
   ButtonStyle,
   ComponentType,
@@ -58,6 +59,23 @@ export function newNews(
     .filter((e) => e.date >= oldest && !newsSeen(e, seen))
     .sort((a, b) => a.date.localeCompare(b.date));
 }
+
+/** Entrées jamais annoncées et trop vieilles pour l'être : `newNews` les écarte. */
+export function staleNews(
+  entries: WikiChangelogEntry[],
+  seen: Set<string>,
+  today: string,
+): WikiChangelogEntry[] {
+  const oldest = shiftDays(today, -NEWS_MAX_AGE_DAYS);
+  return entries.filter((e) => e.date < oldest && !newsSeen(e, seen));
+}
+
+/**
+ * Identifiant d'envoi d'une annonce (25 caractères au plus) : renvoyée faute de
+ * réponse à temps, Discord reconnaît la même et n'en poste pas une seconde.
+ */
+export const announceNonce = (kind: AnnounceKind, key: string): string =>
+  createHash('sha256').update(`${kind}:${key}`).digest('hex').slice(0, 25);
 
 /** `YYYY-MM-DD` décalé de `days` jours (UTC). */
 export function shiftDays(date: string, days: number): string {

@@ -24,6 +24,7 @@ import { logger } from '../lib/logger.js';
 import type { Store } from '../db/store.js';
 import { wiki } from '../wiki/client.js';
 import {
+  announceNonce,
   couponButtons,
   couponEmbed,
   couponKey,
@@ -31,12 +32,14 @@ import {
   newNews,
   newsEmbed,
   newsKey,
+  staleNews,
   type AnnounceKind,
 } from './core.js';
 
 /** Délai entre deux messages (rate limit Discord). */
 const POST_DELAY_MS = 1500;
 
+const staleKind = (kind: AnnounceKind): string => `${kind}.stale`;
 const seededMeta = (kind: AnnounceKind): string => `announce.seeded.${kind}`;
 
 interface Pending {
@@ -45,10 +48,17 @@ interface Pending {
   components?: APIActionRowComponent<APIButtonComponent>[];
 }
 
+interface Loaded {
+  all: string[];
+  pending: Pending[];
+  /** Clés jamais annoncées, trop vieilles pour l'être. */
+  stale?: string[];
+}
+
 interface Source {
   kind: AnnounceKind;
   /** Toutes les clés servies (pour l'amorçage) + ce qui est à annoncer. */
-  load(seen: Set<string>, today: string): Promise<{ all: string[]; pending: Pending[] }>;
+  load(seen: Set<string>, today: string): Promise<Loaded>;
 }
 
 const SOURCES: Source[] = [
@@ -81,6 +91,7 @@ const SOURCES: Source[] = [
           key: newsKey(e),
           embed: newsEmbed(e, config.siteBaseUrl, config.imgBaseUrl),
         })),
+        stale: staleNews(entries, seen, today).map(newsKey),
       };
     },
   },
@@ -113,7 +124,7 @@ export async function runAnnouncements(client: Client, store: Store): Promise<vo
 
     for (const source of SOURCES) {
       const seen = store.announcedKeys(source.kind);
-      let loaded: Awaited<ReturnType<Source['load']>>;
+      let loaded: Loaded;
       try {
         loaded = await source.load(seen, today);
       } catch (e) {
@@ -131,12 +142,26 @@ export async function runAnnouncements(client: Client, store: Store): Promise<vo
         continue;
       }
 
+      // Dites une seule fois : une entrée mise en ligne trop tard manquerait sinon
+      // sans un mot. Pas marquées annoncées : une date corrigée les ferait partir.
+      const told = store.announcedKeys(staleKind(source.kind));
+      const stale = (loaded.stale ?? []).filter((key) => !told.has(key));
+      if (stale.length) {
+        logger.warn(`annonces ${source.kind} : trop anciennes, jamais annoncées`, { stale });
+        store.markAnnounced(staleKind(source.kind), stale);
+      }
+
       for (const item of loaded.pending) {
         channel ??= await announceChannel(client);
         // Marqué APRÈS l'envoi : un échec est retenté au passage suivant ; on
         // s'arrête au premier pour ne pas reposter dans le désordre.
         try {
-          await channel.send({ embeds: [item.embed], components: item.components ?? [] });
+          await channel.send({
+            embeds: [item.embed],
+            components: item.components ?? [],
+            nonce: announceNonce(source.kind, item.key),
+            enforceNonce: true,
+          });
           logger.info(`annonce ${source.kind} postée`, { key: item.key });
         } catch (e) {
           if (!(e instanceof DiscordAPIError && e.status === 400)) throw e;
