@@ -109,6 +109,7 @@ export async function runAnnouncements(client: Client, store: Store): Promise<vo
   try {
     const today = new Date().toISOString().slice(0, 10);
     let channel: SendableChannels | undefined;
+    let allRead = true;
 
     for (const source of SOURCES) {
       const seen = store.announcedKeys(source.kind);
@@ -117,6 +118,7 @@ export async function runAnnouncements(client: Client, store: Store): Promise<vo
         loaded = await source.load(seen, today);
       } catch (e) {
         logger.warn(`annonces ${source.kind} : lecture du site échouée`, e);
+        allRead = false;
         continue;
       }
 
@@ -144,7 +146,8 @@ export async function runAnnouncements(client: Client, store: Store): Promise<vo
         await new Promise((r) => setTimeout(r, POST_DELAY_MS));
       }
     }
-    store.setMeta('lastAnnounceCheck', new Date().toISOString());
+    // Datée seulement si tout a été lu : /status montre alors l'âge d'une panne du site.
+    if (allRead) store.setMeta('lastAnnounceCheck', new Date().toISOString());
   } finally {
     running = false;
   }

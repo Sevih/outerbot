@@ -115,4 +115,16 @@ describe('runAnnouncements', () => {
     await run();
     expect(send).toHaveBeenCalledOnce();
   });
+
+  it('date de la dernière vérification : posée seulement quand les deux routes ont été lues', async () => {
+    const date = () => store.getMeta('lastAnnounceCheck');
+    const before = date();
+    expect(before).toBeDefined();
+    vi.setSystemTime(new Date('2026-12-22T13:00:00Z'));
+    wiki.fetchCoupons.mockRejectedValueOnce(new Error('HTTP 500'));
+    await run();
+    expect(date()).toBe(before);
+    await run();
+    expect(date()).not.toBe(before);
+  });
 });
