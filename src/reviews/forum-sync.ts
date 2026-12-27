@@ -74,11 +74,14 @@ const saveRenamedPosts = (store: Store, threadIds: string[]): void =>
 /** « Cet objet n'existe plus » : inutile de retenter. */
 const isGone = (e: unknown): boolean => e instanceof DiscordAPIError && e.status === 404;
 
-/** Titre et message d'accueil au nom courant ; un post archivé le redevient ensuite. */
-async function rewritePost(client: Client, threadId: string, c: WikiCharacter): Promise<void> {
+/**
+ * Titre et message d'accueil au nom courant ; un post archivé le redevient ensuite.
+ * false : le post n'est pas au bot, rien n'est réécrit.
+ */
+async function rewritePost(client: Client, threadId: string, c: WikiCharacter): Promise<boolean> {
   const thread = await client.channels.fetch(threadId);
   // Un post ouvert par un membre lui appartient : on n'y touche pas.
-  if (!thread?.isThread() || thread.ownerId !== client.user?.id) return;
+  if (!thread?.isThread() || thread.ownerId !== client.user?.id) return false;
   const { archived } = thread;
   await thread.edit({ name: c.name, archived: false }); // un fil archivé refuse les modifications
   try {
@@ -92,6 +95,7 @@ async function rewritePost(client: Client, threadId: string, c: WikiCharacter): 
   } finally {
     if (archived) await thread.setArchived(true);
   }
+  return true;
 }
 
 /** Réécrit les posts des persos renommés ; un échec attend le passage suivant. */
@@ -104,8 +108,7 @@ async function updateRenamedPosts(
     const id = store.characterForThread(threadId)?.characterId;
     const character = characters.find((c) => c.id === id);
     try {
-      if (character) {
-        await rewritePost(client, threadId, character);
+      if (character && (await rewritePost(client, threadId, character))) {
         logger.info('post d’un perso renommé réécrit', { threadId, slug: character.slug });
       }
     } catch (e) {
@@ -254,12 +257,23 @@ async function createMissingPosts(
   return report;
 }
 
-/** Boucle du sync : un premier passage, puis périodique ; un passage raté se retente dans 10 min. */
+/** Essais rapprochés après une création refusée ; au-delà, un refus durable attend le rythme normal. */
+const MAX_QUICK_RETRIES = 3;
+
+/**
+ * Boucle du sync : un premier passage, puis périodique ; un passage raté se retente
+ * dans 10 min, trois fois au plus de suite quand c'est Discord qui refuse un post.
+ */
 export function startForumSyncLoop(client: Client, store: Store): void {
+  let refusals = 0; // passages de suite avec une création refusée
   startRetryLoop({
     run: async () => {
       const { retry, failed } = await syncForumPosts(client, store, true);
-      if (retry) throw new Error(`posts non créés : ${failed.join(', ')}`);
+      refusals = retry ? refusals + 1 : 0;
+      if (!retry) return;
+      const message = `posts non créés : ${failed.join(', ')}`;
+      if (refusals <= MAX_QUICK_RETRIES) throw new Error(message);
+      logger.error(`forum-sync : ${message} — prochain essai au passage normal`);
     },
     onError: (e) => logger.error('forum-sync échoué — nouvel essai dans 10 min', e),
     everyMs: config.syncIntervalMs,

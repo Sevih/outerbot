@@ -42,13 +42,13 @@ it('échec : nouvel essai dans 10 min ; réussite : passage suivant 6 h après',
   expect(getCharacters).toHaveBeenCalledTimes(3);
 });
 
-it('création refusée par Discord : nouvel essai dans 10 min, date non posée', async () => {
+/** Un perso sans post, sur un forum dont `create` décide du sort. */
+function missingPost(create: () => Promise<unknown>): Store {
   vi.spyOn(console, 'error').mockImplementation(() => {});
   getCharacters.mockReset();
   getCharacters.mockResolvedValue([
     { id: '1', slug: 'dahlia', name: 'Dahlia', element: 'fire', class: 'striker', rarity: 3 },
   ]);
-  const create = vi.fn().mockRejectedValueOnce(new Error('503')).mockResolvedValue({ id: 't1' });
   const forum = {
     type: ChannelType.GuildForum,
     availableTags: [],
@@ -58,6 +58,12 @@ it('création refusée par Discord : nouvel essai dans 10 min, date non posée',
   const client = { channels: { fetch: () => Promise.resolve(forum) } } as unknown as Client;
   const store = new Store(openDb(':memory:'));
   startForumSyncLoop(client, store);
+  return store;
+}
+
+it('création refusée par Discord : nouvel essai dans 10 min, date non posée', async () => {
+  const create = vi.fn().mockRejectedValueOnce(new Error('503')).mockResolvedValue({ id: 't1' });
+  const store = missingPost(create);
   await vi.advanceTimersByTimeAsync(9 * 60_000);
   expect(create).toHaveBeenCalledOnce();
   expect(store.getMeta('lastForumSync')).toBeUndefined();
@@ -65,4 +71,13 @@ it('création refusée par Discord : nouvel essai dans 10 min, date non posée',
   expect(create).toHaveBeenCalledTimes(2);
   expect(store.countThreads()).toBe(1);
   expect(store.getMeta('lastForumSync')).toBeDefined();
+});
+
+it('refus durable : trois essais rapprochés, puis un seul par passage normal', async () => {
+  const create = vi.fn().mockRejectedValue(new Error('403'));
+  missingPost(create);
+  await vi.advanceTimersByTimeAsync(5 * 3_600_000);
+  expect(create).toHaveBeenCalledTimes(4); // le premier, puis trois
+  await vi.advanceTimersByTimeAsync(6 * 3_600_000);
+  expect(create).toHaveBeenCalledTimes(5);
 });

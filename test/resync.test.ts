@@ -633,9 +633,12 @@ describe('perso renommé : son post suit', () => {
   });
 
   it('post ouvert par un membre : laissé tel quel', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     const { client, thread } = post({ ownerId: 'u1' });
     await syncForumPosts(client, store, true);
     expect(thread.edit).not.toHaveBeenCalled();
+    expect(log.mock.calls.flat().join()).not.toContain('réécrit');
+    log.mockRestore();
   });
 });
 
