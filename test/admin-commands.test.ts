@@ -16,6 +16,9 @@ vi.hoisted(() => {
   });
 });
 
+const { resyncFromDiscord } = vi.hoisted(() => ({ resyncFromDiscord: vi.fn() }));
+vi.mock('../src/reviews/resync.js', () => ({ resyncFromDiscord }));
+
 import { adminCommand } from '../src/commands/admin.js';
 import { commands } from '../src/commands/index.js';
 import { registerCommands } from '../src/commands/register.js';
@@ -78,5 +81,25 @@ describe('/admin commands', () => {
       content: '❌ Admin only.',
       flags: MessageFlags.Ephemeral,
     });
+  });
+});
+
+describe('/admin resync', () => {
+  it('post non relié : conseille de renommer, pas /admin link ; tient sous 2000 caractères', async () => {
+    const names = Array.from({ length: 100 }, (_, i) => `Un nom de post assez long ${i}`);
+    resyncFromDiscord.mockResolvedValue({
+      reviews: 1000,
+      threads: 1000,
+      refused: 1000,
+      unresolved: names,
+      incomplete: names,
+    });
+    const { interaction } = fakeInteraction('a1');
+    interaction.options.getSubcommand = () => 'resync';
+    await adminCommand.execute(interaction as unknown as ChatInputCommandInteraction, ctx);
+    const [text] = interaction.editReply.mock.calls[0] as unknown as [string];
+    expect(text).toContain('renommer au nom exact');
+    expect(text).not.toContain('/admin link');
+    expect(text.length).toBeLessThanOrEqual(2000);
   });
 });

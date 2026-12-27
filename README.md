@@ -84,8 +84,10 @@ pnpm test                 # cœur pur + store (base mémoire)
   coupée. Le bot se reconnecte seul ; un refus définitif (jeton changé, option
   retirée côté Discord) est au journal et attend une intervention.
 - Les threads hérités de l'ancien bot sont reliés par NOM lors du resync ; les
-  irrésolubles sont listés dans le rapport — les relier via `/admin link` ou
-  renommer le post.
+  irrésolubles sont listés dans le rapport : renommer le post au nom exact du
+  perso (ou, pour un « doublon », supprimer l'un des deux), puis relancer
+  `/admin resync`. `/admin link` ne sert pas à ça : il pose le lien de build de
+  `/char`, et remplace celui qui existe.
 - `/admin commands` : réenregistre les slash commands auprès de Discord (même
   code que `pnpm deploy-commands`), réponse avec le nombre et les noms. Une
   commande ajoutée ou changée par une nouvelle version n'apparaît dans Discord

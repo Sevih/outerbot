@@ -119,7 +119,7 @@ export const adminCommand: Command = {
             ? ` ${report.refused} écartée(s) (âge de compte ou rôle de dépôt).`
             : '') +
           (report.unresolved.length
-            ? `\n⚠ Threads non reliés (à /admin link ou renommer) : ${joinWithin(report.unresolved, LIST_MAX)}`
+            ? `\n⚠ Posts non reliés (renommer au nom exact du perso, ou supprimer le doublon, puis /admin resync) : ${joinWithin(report.unresolved, LIST_MAX)}`
             : '') +
           (report.incomplete.length
             ? `\n⚠ Lecture incomplète, anciennes reviews gardées (relancer) : ${joinWithin(report.incomplete, LIST_MAX)}`
