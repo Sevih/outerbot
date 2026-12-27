@@ -39,7 +39,7 @@ const client = new Client({
   partials: REVIEW_PARTIALS,
 });
 
-attachReviewListeners(client, store);
+const eraseRejected = attachReviewListeners(client, store);
 
 // Posé quand la boucle de rattrapage démarre ; avant, l'index se lit de toute façon.
 let catchUpNow: (() => void) | undefined;
@@ -115,14 +115,21 @@ client.on(Events.InteractionCreate, (interaction) => {
 
 const httpServer = startHttpServer(store, client);
 
+let stopping = false;
 const shutdown = (signal: string): void => {
+  if (stopping) return;
+  stopping = true;
   logger.info(`${signal} reçu — arrêt propre`);
   httpServer.close();
   stopWatching();
-  void client.destroy().finally(() => {
-    db.close();
-    process.exit(0);
-  });
+  // Trois secondes au plus : Docker en laisse dix avant de couper net.
+  const limit = new Promise((r) => setTimeout(r, 3_000));
+  void Promise.race([eraseRejected(), limit])
+    .then(() => client.destroy())
+    .finally(() => {
+      db.close();
+      process.exit(0);
+    });
 };
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('SIGINT', () => shutdown('SIGINT'));

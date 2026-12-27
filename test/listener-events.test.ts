@@ -50,6 +50,7 @@ let client: Client;
 let store: Store;
 let message: ReturnType<typeof rest>;
 let puts: string[];
+let eraseRejected: () => Promise<void>;
 
 /** Ce que fait le WebSocketManager : l'événement brut, puis le traitement. */
 function gateway(t: string, d: Record<string, unknown>): void {
@@ -109,7 +110,7 @@ beforeEach(() => {
 
   store = new Store(openDb(':memory:'));
   store.registerThread('60', '1', 'dahlia');
-  attachReviewListeners(client, store);
+  eraseRejected = attachReviewListeners(client, store);
 });
 
 describe('fil archivé absent du cache', () => {
@@ -194,7 +195,66 @@ describe('fil en cache : chaque événement compte une seule fois', () => {
   });
 });
 
+describe('erreurs et messages automatiques', () => {
+  it.each([
+    ['post renommé', 4],
+    ['message épinglé', 6],
+  ])('%s : aucune réponse', async (_, type) => {
+    const post = vi.spyOn(client.rest, 'post').mockResolvedValue(rest(''));
+    await client.channels.fetch('60');
+    gateway('MESSAGE_CREATE', { ...rest('4/5 nom'), type, member: { roles: ['77'] } });
+    await settle();
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('base en erreur : journalisée, l’événement ne lance rien', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await client.channels.fetch('60');
+    indexReview();
+    const fail = () => {
+      throw new Error('disque plein');
+    };
+    const spies = (
+      ['applyVote', 'setScore', 'updateReviewContent', 'removeReviewsByMessages'] as const
+    ).map((m) => vi.spyOn(store, m).mockImplementation(fail));
+    const vote = {
+      user_id: '8',
+      message_id: ID,
+      channel_id: '60',
+      emoji: { id: null, name: '👍' },
+    };
+    gateway('MESSAGE_REACTION_REMOVE', vote);
+    gateway('MESSAGE_REACTION_REMOVE_ALL', { message_id: ID, channel_id: '60' });
+    gateway('MESSAGE_UPDATE', { ...rest('2/5\nMoyen.') });
+    gateway('MESSAGE_DELETE', { id: ID, channel_id: '60' });
+    await settle();
+    for (const spy of spies) expect(spy).toHaveBeenCalled();
+    expect(error).toHaveBeenCalledTimes(4);
+    error.mockRestore();
+  });
+});
+
 describe('message refusé', () => {
+  it('arrêt du bot dans la minute : effacé tout de suite, une seule fois', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(client.rest, 'post').mockResolvedValue({
+        ...rest('raison'),
+        id: '1500000000000000001',
+      });
+      const del = vi.spyOn(client.rest, 'delete').mockResolvedValue(undefined);
+      message = rest('4/5 un long avis sur la même ligne');
+      gateway('MESSAGE_CREATE', { ...message, member: { roles: ['77'] } });
+      await vi.advanceTimersByTimeAsync(10_000);
+      await eraseRejected();
+      expect(del).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(del).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('reste une minute avec la raison, le temps de copier son texte', async () => {
     vi.useFakeTimers();
     try {

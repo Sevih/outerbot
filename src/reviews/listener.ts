@@ -23,6 +23,7 @@ import type {
   Client,
   Message,
   MessageReaction,
+  PartialMessage,
   PartialMessageReaction,
   PartialUser,
   User,
@@ -59,10 +60,29 @@ const REJECTION_MESSAGES: Record<ReviewRejection, string | null> = {
 /** Temps laissé à l'auteur pour lire la réponse du bot (et copier son texte, s'il est refusé). */
 const REJECTED_TTL_MS = 60_000;
 
-/** Un message refusé, en attente d'effacement ; sans réponse ni minuteur tant que la réponse part. */
+/**
+ * Un effacement prévu, rangé par le message qui l'a causé : un message refusé et la
+ * réponse du bot, ou la seule réponse. Sans réponse ni minuteur tant qu'elle part.
+ */
 interface Rejected {
   reply?: Message;
   timer?: NodeJS.Timeout;
+  /** Efface tout de suite ce que le minuteur devait effacer. */
+  erase?: () => Promise<unknown>;
+}
+
+/** Prévoit l'effacement ; `messages` partent ensemble, une erreur n'arrête pas l'autre. */
+function eraseLater(
+  rejected: Map<string, Rejected>,
+  id: string,
+  entry: Rejected,
+  messages: Message[],
+): void {
+  entry.erase = () => Promise.allSettled(messages.map((m) => m.delete()));
+  entry.timer = setTimeout(() => {
+    rejected.delete(id);
+    void entry.erase?.();
+  }, REJECTED_TTL_MS);
 }
 
 /**
@@ -86,11 +106,7 @@ async function explainAndDelete(
       return;
     }
     entry.reply = reply;
-    entry.timer = setTimeout(() => {
-      rejected.delete(message.id);
-      void reply.delete().catch(() => {});
-      void message.delete().catch(() => {});
-    }, REJECTED_TTL_MS);
+    eraseLater(rejected, message.id, entry, [reply, message]);
   } catch {
     /* le message a pu disparaître entre-temps */
     if (rejected.get(message.id) === entry) rejected.delete(message.id);
@@ -101,7 +117,7 @@ async function explainAndDelete(
  * Prévient l'auteur que sa review modifiée est sortie du site. Son message reste ;
  * remis au format, le rattrapage quotidien le reprend (cf. resync.ts).
  */
-async function explainRemoval(message: Message): Promise<void> {
+async function explainRemoval(rejected: Map<string, Rejected>, message: Message): Promise<void> {
   try {
     const reply = await message.reply({
       content:
@@ -109,7 +125,10 @@ async function explainRemoval(message: Message): Promise<void> {
         'Edit it again and it will be back within a day, or delete it and post a new one:\n' +
         '```\nX/5\nYour review text here (at least 3 characters)\n```',
     });
-    setTimeout(() => void reply.delete().catch(() => {}), REJECTED_TTL_MS);
+    // Rangé sous la réponse, pas sous le message : lui reste, et peut être réédité.
+    const entry: Rejected = {};
+    rejected.set(reply.id, entry);
+    eraseLater(rejected, reply.id, entry, [reply]);
   } catch {
     /* le message a pu disparaître entre-temps */
   }
@@ -182,8 +201,29 @@ function touchedThread({ t, d }: RawPacket, botId: string | undefined): string |
   return d.channel_id;
 }
 
-/** Branche tous les events du forum reviews sur le client. */
-export function attachReviewListeners(client: Client, store: Store): void {
+/**
+ * Un écouteur dont une erreur (base pleine, verrouillée…) va au journal : lancée
+ * depuis un événement, elle arrêterait le bot.
+ */
+function guarded<A extends unknown[]>(
+  name: string,
+  fn: (...args: A) => void,
+): (...args: A) => void {
+  return (...args) => {
+    try {
+      fn(...args);
+    } catch (e) {
+      logger.error(`listener ${name} en erreur`, e);
+    }
+  };
+}
+
+/**
+ * Branche tous les events du forum reviews sur le client. Rend de quoi effacer
+ * tout de suite les messages refusés en attente, à appeler avant un arrêt : leur
+ * minuteur ne lui survit pas.
+ */
+export function attachReviewListeners(client: Client, store: Store): () => Promise<void> {
   const inForum = (parentId: string | null | undefined): boolean =>
     parentId === config.reviews.forumChannelId;
 
@@ -216,7 +256,8 @@ export function attachReviewListeners(client: Client, store: Store): void {
 
   /** `roles` : ceux de l'événement, quand le message a été relu sans son membre. */
   const onMessage = async (message: Message, roles = rolesOf(message)): Promise<void> => {
-    if (message.author.bot) return;
+    // `system` : post renommé, message épinglé… Discord les écrit au nom du membre.
+    if (message.author.bot || message.system) return;
     if (!inForum(message.channel.isThread() ? message.channel.parentId : null)) return;
     const explain = deposit(message, roles);
     if (explain === null) await seedVotes(message);
@@ -244,14 +285,18 @@ export function attachReviewListeners(client: Client, store: Store): void {
     if (outcome === 'not_a_review') return;
     const what = outcome === 'updated' ? 'modifiée' : 'retirée (plus au format après édition)';
     logger.info(`review ${what}`, { messageId: message.id });
-    if (outcome === 'removed') void explainRemoval(message);
+    if (outcome === 'removed') void explainRemoval(rejected, message);
   };
-  client.on(Events.MessageUpdate, (oldMessage, newMessage) => {
-    if (newMessage.partial || newMessage.author?.bot !== false || newMessage.content == null)
-      return;
-    if (!oldMessage.partial && oldMessage.content === newMessage.content) return; // aperçu de lien…
-    onEdit(newMessage);
-  });
+  const onUpdate = guarded(
+    'messageUpdate',
+    (oldMessage: Message | PartialMessage, newMessage: Message | PartialMessage) => {
+      if (newMessage.partial || newMessage.author?.bot !== false || newMessage.content == null)
+        return;
+      if (!oldMessage.partial && oldMessage.content === newMessage.content) return; // aperçu de lien…
+      onEdit(newMessage);
+    },
+  );
+  client.on(Events.MessageUpdate, onUpdate);
 
   /**
    * Événement d'un post de l'index absent du cache : discord.js ne l'émet pas,
@@ -275,7 +320,7 @@ export function attachReviewListeners(client: Client, store: Store): void {
   };
 
   // L'événement brut passe avant le traitement de discord.js, fil en cache ou non.
-  client.on(Events.Raw, (packet: RawPacket) => {
+  const onRaw = guarded('raw', (packet: RawPacket) => {
     const threadId = touchedThread(packet, client.user?.id);
     if (!threadId) return;
     noteThreadActivity(threadId); // un resync en cours relira ce fil
@@ -294,30 +339,35 @@ export function attachReviewListeners(client: Client, store: Store): void {
       );
     }
   });
+  client.on(Events.Raw, onRaw);
 
-  const onReaction = (
-    reaction: MessageReaction | PartialMessageReaction,
-    user: User | PartialUser,
-    isAdd: boolean,
-  ): void => {
-    if (user.bot) return;
-    const parentId = reaction.message.channel?.isThread()
-      ? reaction.message.channel.parentId
-      : null;
-    if (!inForum(parentId)) return;
-    const emoji = reaction.emoji.name;
-    if (emoji !== '👍' && emoji !== '👎') return;
-    const delta = (emoji === '👍' ? 1 : -1) * (isAdd ? 1 : -1);
-    store.applyVote(reaction.message.id, delta);
-  };
+  const onReaction = guarded(
+    'réaction',
+    (
+      reaction: MessageReaction | PartialMessageReaction,
+      user: User | PartialUser,
+      isAdd: boolean,
+    ): void => {
+      if (user.bot) return;
+      const parentId = reaction.message.channel?.isThread()
+        ? reaction.message.channel.parentId
+        : null;
+      if (!inForum(parentId)) return;
+      const emoji = reaction.emoji.name;
+      if (emoji !== '👍' && emoji !== '👎') return;
+      const delta = (emoji === '👍' ? 1 : -1) * (isAdd ? 1 : -1);
+      store.applyVote(reaction.message.id, delta);
+    },
+  );
 
   client.on(Events.MessageReactionAdd, (reaction, user) => onReaction(reaction, user, true));
   client.on(Events.MessageReactionRemove, (reaction, user) => onReaction(reaction, user, false));
 
   // Toutes les réactions retirées d'un coup : plus aucun vote.
-  client.on(Events.MessageReactionRemoveAll, (message) => {
+  const onReactionsCleared = guarded('réactions vidées', (message: { id: string }) => {
     store.setScore(message.id, 0);
   });
+  client.on(Events.MessageReactionRemoveAll, onReactionsCleared);
 
   // Une réaction 👍 ou 👎 vidée en entier : le score se relit sur Discord (le
   // message en cache n'a pas forcément l'état des autres réactions).
@@ -333,4 +383,15 @@ export function attachReviewListeners(client: Client, store: Store): void {
       .then((message) => rescoreFromReactions(store, message.id, message.reactions.cache))
       .catch((e) => logger.warn('score non recalculé après retrait d’une réaction', e));
   });
+
+  return async () => {
+    const pending = [...rejected.values()];
+    rejected.clear();
+    await Promise.all(
+      pending.map((entry) => {
+        clearTimeout(entry.timer);
+        return entry.erase?.() ?? Promise.resolve();
+      }),
+    );
+  };
 }
