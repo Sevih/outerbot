@@ -1,10 +1,12 @@
 /** Suivi de la connexion à Discord : une ligne par coupure, rattrapage si la session est perdue. */
-import { Client, Events } from 'discord.js';
+import { EventEmitter } from 'node:events';
+import { Client, Events, Status } from 'discord.js';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { watchGateway } from '../src/lib/gateway.js';
 import { logger } from '../src/lib/logger.js';
 
 let client: Client;
+let stopWatching: () => void;
 const onNewSession = vi.fn();
 const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
 const error = vi.spyOn(logger, 'error').mockImplementation(() => {});
@@ -12,7 +14,7 @@ const info = vi.spyOn(logger, 'info').mockImplementation(() => {});
 
 beforeEach(() => {
   client = new Client({ intents: [] });
-  watchGateway(client, onNewSession);
+  stopWatching = watchGateway(client, onNewSession);
   client.emit(Events.ShardReady, 0, undefined); // connexion du démarrage
 });
 afterEach(() => {
@@ -48,4 +50,25 @@ it('session perdue : rattrapage demandé', () => {
 it('refus définitif : dit au journal avec son code', () => {
   client.emit(Events.ShardDisconnect, { code: 4004, reason: '', wasClean: true }, 0);
   expect(error.mock.calls[0]![0]).toContain('4004');
+});
+
+it('arrêt propre : discord.js annonce une reconnexion, le journal n’en dit rien', async () => {
+  // Le vrai branchement de discord.js, sur une connexion factice fermée par `destroy()`.
+  const connection = Object.assign(new EventEmitter(), {
+    destroy: ({ code }: { code: number }) => {
+      connection.emit('closed', { code, shardId: 0 });
+      return Promise.resolve();
+    },
+  });
+  const ws = client.ws as unknown as { _ws: unknown; attachEvents(): void };
+  ws._ws = connection;
+  ws.attachEvents();
+  client.ws.shards.set(0, Object.assign(new EventEmitter(), { status: Status.Ready }) as never);
+  const reconnecting = vi.fn();
+  client.on(Events.ShardReconnecting, reconnecting);
+
+  stopWatching();
+  await client.destroy();
+  expect(reconnecting).toHaveBeenCalledOnce();
+  expect(warn).not.toHaveBeenCalled();
 });

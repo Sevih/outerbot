@@ -17,12 +17,14 @@ export function isConnected(client: Client): boolean {
 /**
  * Journalise les coupures : une ligne au début, une au retour, quel que soit le
  * nombre d'essais entre les deux. `onNewSession` : reconnecté sans reprise de la
- * session, les événements de la coupure sont perdus.
+ * session, les événements de la coupure sont perdus. Rend de quoi taire le suivi
+ * avant un arrêt voulu : discord.js y annonce une reconnexion, comme pour une coupure.
  */
-export function watchGateway(client: Client, onNewSession: () => void): void {
+export function watchGateway(client: Client, onNewSession: () => void): () => void {
   let started = false;
   let downSince: number | undefined;
   let errorLogged = false;
+  let stopping = false;
 
   const back = (how: string): void => {
     if (downSince !== undefined) {
@@ -34,7 +36,7 @@ export function watchGateway(client: Client, onNewSession: () => void): void {
   };
 
   client.on(Events.ShardReconnecting, () => {
-    if (downSince !== undefined) return;
+    if (stopping || downSince !== undefined) return;
     downSince = Date.now();
     logger.warn('Discord : connexion perdue, reconnexion en cours');
   });
@@ -56,4 +58,7 @@ export function watchGateway(client: Client, onNewSession: () => void): void {
     if (started) onNewSession();
     started = true;
   });
+  return () => {
+    stopping = true;
+  };
 }

@@ -43,7 +43,7 @@ attachReviewListeners(client, store);
 
 // Posé quand la boucle de rattrapage démarre ; avant, l'index se lit de toute façon.
 let catchUpNow: (() => void) | undefined;
-watchGateway(client, () => catchUpNow?.());
+const stopWatching = watchGateway(client, () => catchUpNow?.());
 
 client.once(Events.ClientReady, (ready) => {
   logger.info(`connecté : ${ready.user.tag}`);
@@ -118,6 +118,7 @@ const httpServer = startHttpServer(store, client);
 const shutdown = (signal: string): void => {
   logger.info(`${signal} reçu — arrêt propre`);
   httpServer.close();
+  stopWatching();
   void client.destroy().finally(() => {
     db.close();
     process.exit(0);
